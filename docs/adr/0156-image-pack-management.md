@@ -166,7 +166,8 @@ The endpoints in section 5 return it with `images: []`, so that it can be filled
 
 ### 4. Announcing changes
 
-- `room_details.changed` gains the source `image_packs`, sent when a pack event in the room is stored, replaced or redacted.
+- `room_details.changed` gains the source `image_packs`, sent when a pack event in one of the account's rooms is stored, replaced or redacted.
+  Like `space_graph`, one frame covers the whole account when several rooms change together, and names one of them.
 - `account_data.changed` also covers `m.image_pack.rooms`, `im.ponies.emote_rooms` and `im.ponies.user_emotes`.
 
 The packs a room offers can also change when no pack does: the account joins or leaves a room with an enabled pack, or a space link changes.

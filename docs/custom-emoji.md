@@ -104,7 +104,7 @@ A client that caches packs drops all of an account's cached packs on any of thes
 
 | Frame                  | When                                                                                                                        |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `room_details.changed` | `sources` names `image_packs`: a pack in the room was stored, replaced, cleared or redacted                                 |
+| `room_details.changed` | `sources` names `image_packs`: a pack in one of the account's rooms was stored, replaced, cleared or redacted               |
 | `room_details.changed` | `sources` names `space_graph`: the account joined or left a room, or a space link or the evidence for one changed           |
 | `account_data.changed` | `event_type` is `m.image_pack.rooms`, `im.ponies.emote_rooms` or `im.ponies.user_emotes`: the enabled list or personal pack |
 

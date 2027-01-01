@@ -10,7 +10,7 @@
 //! extra read and never loses a change. Producers can outlive the flusher
 //! (SDK event handlers keep their context after the account run stops), so a
 //! mark after it stops is published at once.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,9 +44,10 @@ struct Shared {
 #[derive(Default)]
 struct Pending {
     rooms: Rooms,
-    /// Every graph mark invalidates the same account read. Retain the first
-    /// affected room for the frame instead of publishing one per room.
-    space_graph_room: Option<String>,
+    /// Every mark of an account-wide source invalidates the same reads.
+    /// Retain the first affected room of each for its frame instead of
+    /// publishing one per room.
+    account_wide: BTreeMap<RoomDetailSource, String>,
     /// Counts marks, so the flusher can tell whether any arrived while it
     /// slept.
     marks: u64,
@@ -56,21 +57,17 @@ struct Pending {
 
 impl Pending {
     fn is_full(&self) -> bool {
-        let room_count = self.rooms.len();
-        room_count >= MAX_PENDING_ROOMS
-            || (room_count + 1 == MAX_PENDING_ROOMS
-                && self
-                    .space_graph_room
-                    .as_ref()
-                    .is_some_and(|room_id| !self.rooms.contains_key(room_id)))
+        let account_wide_only: BTreeSet<_> = self
+            .account_wide
+            .values()
+            .filter(|room_id| !self.rooms.contains_key(*room_id))
+            .collect();
+        self.rooms.len() + account_wide_only.len() >= MAX_PENDING_ROOMS
     }
 
     fn take_rooms(&mut self) -> Rooms {
-        if let Some(room_id) = self.space_graph_room.take() {
-            self.rooms
-                .entry(room_id)
-                .or_default()
-                .insert(RoomDetailSource::SpaceGraph);
+        for (source, room_id) in std::mem::take(&mut self.account_wide) {
+            self.rooms.entry(room_id).or_default().insert(source);
         }
         std::mem::take(&mut self.rooms)
     }
@@ -102,11 +99,12 @@ impl RoomDetailsChanges {
             pending.marks = pending.marks.wrapping_add(1);
             // The flusher waits for the first pending mark only; later ones
             // are seen through `marks`, so they need no wakeup of their own.
-            let wake = pending.rooms.is_empty() && pending.space_graph_room.is_none();
-            if source == RoomDetailSource::SpaceGraph {
+            let wake = pending.rooms.is_empty() && pending.account_wide.is_empty();
+            if source.is_account_wide() {
                 pending
-                    .space_graph_room
-                    .get_or_insert_with(|| room_id.to_owned());
+                    .account_wide
+                    .entry(source)
+                    .or_insert_with(|| room_id.to_owned());
             } else {
                 pending
                     .rooms
@@ -212,7 +210,7 @@ pub(crate) async fn run(changes: RoomDetailsChanges, cancel: CancellationToken) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axon_core::RoomDetailSource::{MemberCounts, Metadata, SpaceGraph};
+    use axon_core::RoomDetailSource::{ImagePacks, MemberCounts, Metadata, SpaceGraph};
 
     fn received(rx: &mut broadcast::Receiver<LiveFrame>) -> Vec<(String, Vec<RoomDetailSource>)> {
         let mut frames = Vec::new();
@@ -264,18 +262,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn space_graph_marks_coalesce_across_rooms() {
+    async fn account_wide_marks_coalesce_across_rooms() {
         let (changes, mut rx, cancel, task) = start();
         changes.mark("!first:x", SpaceGraph);
         changes.mark("!first:x", Metadata);
+        changes.mark("!packs:x", ImagePacks);
         for room in 0..MAX_PENDING_ROOMS {
             changes.mark(&format!("!{room}:x"), SpaceGraph);
+            changes.mark(&format!("!{room}:x"), ImagePacks);
         }
         assert!(received(&mut rx).is_empty());
         tokio::time::sleep(QUIET * 2).await;
+        let mut frames = received(&mut rx);
+        frames.sort();
         assert_eq!(
-            received(&mut rx),
-            vec![("!first:x".to_owned(), vec![Metadata, SpaceGraph])]
+            frames,
+            vec![
+                ("!first:x".to_owned(), vec![Metadata, SpaceGraph]),
+                ("!packs:x".to_owned(), vec![ImagePacks]),
+            ]
         );
         cancel.cancel();
         task.await.unwrap();
@@ -311,7 +316,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_graph_room_counts_toward_the_flush_limit_once() {
+    async fn an_account_wide_room_counts_toward_the_flush_limit_once() {
         let (changes, mut rx, cancel, task) = start();
         for room in 0..MAX_PENDING_ROOMS - 1 {
             changes.mark(&format!("!{room}:x"), Metadata);
@@ -331,6 +336,18 @@ mod tests {
         let frames = received(&mut rx);
         assert_eq!(frames.len(), MAX_PENDING_ROOMS);
         assert!(frames.contains(&("!graph:x".to_owned(), vec![SpaceGraph])));
+
+        // Two account-wide sources waiting on one room are one frame.
+        for room in 0..MAX_PENDING_ROOMS - 2 {
+            changes.mark(&format!("!{room}:x"), Metadata);
+        }
+        changes.mark("!both:x", SpaceGraph);
+        changes.mark("!both:x", ImagePacks);
+        assert!(received(&mut rx).is_empty());
+        changes.mark("!extra:x", Metadata);
+        let frames = received(&mut rx);
+        assert_eq!(frames.len(), MAX_PENDING_ROOMS);
+        assert!(frames.contains(&("!both:x".to_owned(), vec![SpaceGraph, ImagePacks])));
         cancel.cancel();
         task.await.unwrap();
     }

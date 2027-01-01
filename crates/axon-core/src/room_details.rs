@@ -56,9 +56,18 @@ pub enum RoomDetailSource {
     /// Membership or roles changed, or an observed member refresh ended.
     Members,
     /// `GET …/emoji-packs`, in every room of the frame's account: an image
-    /// pack in the frame's room was stored, replaced, or redacted, and a user
-    /// can have enabled it everywhere (ADR 0156 section 4).
+    /// pack was stored, replaced, or redacted, and a user can have enabled it
+    /// everywhere (ADR 0156 section 4).
     ImagePacks,
+}
+
+impl RoomDetailSource {
+    /// Whether a change in any room invalidates the same reads for the whole
+    /// account. One frame then covers every room that changed, and its room
+    /// is only one of them.
+    pub fn is_account_wide(self) -> bool {
+        matches!(self, Self::SpaceGraph | Self::ImagePacks)
+    }
 }
 
 /// The order an absence job confirms a room's missing metadata types (ADR

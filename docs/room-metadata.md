@@ -604,7 +604,7 @@ A `room_details.changed` WebSocket frame tells a client which room or account re
 | `space_browse`       | `GET …/space/browse`       | An explicit nested crawl updated the frame's joined root. Re-read `GET …/spaces/discovered` for cached sidebar memberships.                                                      |
 | `pinned`             | `GET …/pinned`             | The room's stored `m.room.pinned_events` singleton changed.                                                                                                                      |
 | `members`            | `GET …/members/page`       | A winning membership, snapshot or role input changed, or an observed refresh ended or was evicted.                                                                               |
-| `image_packs`        | `GET …/emoji-packs`        | An image pack in the frame's room was stored, replaced, cleared or redacted. Drop cached packs for every room of the account ([custom emoji](custom-emoji.md)).                  |
+| `image_packs`        | `GET …/emoji-packs`        | An image pack in one of the account's rooms was stored, replaced, cleared or redacted. Drop cached packs for every room of the account ([custom emoji](custom-emoji.md)).        |
 
 An acquisition job also publishes its source when it ends if a read reported it as `queued` or `running`, so a panel showing a refresh in progress learns it finished even when nothing changed.
 A job dropped from a full queue publishes its source only if a read had seen it.
@@ -621,8 +621,8 @@ Each account has one coalescer.
 The primary sync hands state to Axon one event at a time with no end-of-room signal, so producers record changes and the coalescer publishes one frame per room, with the union of its sources, once the account has had no change for 100 ms.
 Under continuous changes it publishes no later than one second after the first pending change, and at once when 256 rooms are pending, so neither a busy account nor a large first sync can grow the queue without bound.
 A room whose changes straddle a flush receives two frames.
-For `space_graph`, each flush emits one invalidation for the account even when several rooms changed.
-Use only the frame's `account_id` to route this source and start the graph read from the first page.
+For `space_graph` and `image_packs`, each flush emits one invalidation for the account even when several rooms changed.
+Use only the frame's `account_id` to route these sources, and start a graph read from the first page.
 The frame's `room_id` identifies one affected room in the batch.
 The coalescer is canceled and joined with the account run, after the workers that feed it, and publishes what is pending when it stops.
 SDK event handlers keep their context after the run stops, so a change they record later is published at once rather than held.
