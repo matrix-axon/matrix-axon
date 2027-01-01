@@ -2,6 +2,7 @@ import { computed, signal, type ReadonlySignal } from '@preact/signals'
 import type { ReadMarker, ThreadReadMarker } from './device-state'
 import { threadRootId, type ThreadSummaryDto } from './threads'
 import { summaryLooksUnread } from '../timeline/room-receipt'
+import { roomKey } from './room-list'
 import type { EventDto } from './timeline'
 
 const SEP = '\0'
@@ -28,6 +29,11 @@ export interface ThreadUnreadStore {
   entries: ReadonlySignal<readonly ThreadUnreadEntry[]>
   count: ReadonlySignal<number>
   isUnread(accountId: string, roomId: string, rootEventId: string): boolean
+  /**
+   * The `roomKey` of every room with a listed unread thread. The set changes
+   * identity only when a room joins or leaves it, not with every reply.
+   */
+  roomKeys: ReadonlySignal<ReadonlySet<string>>
   /** Whether any listed unread thread is in this room. */
   hasUnreadInRoom(accountId: string, roomId: string): boolean
   recordLiveEvent(
@@ -121,6 +127,22 @@ export function createThreadUnreadStore(
 ): ThreadUnreadStore {
   const byKey = signal<ReadonlyMap<string, ThreadUnreadEntry>>(new Map())
 
+  let lastRoomKeys: ReadonlySet<string> = new Set()
+  const roomKeys = computed(() => {
+    const next = new Set(
+      [...byKey.value.values()].map(({ accountId, roomId }) =>
+        roomKey({ account_id: accountId, room_id: roomId }),
+      ),
+    )
+    if (
+      next.size !== lastRoomKeys.size ||
+      [...next].some((key) => !lastRoomKeys.has(key))
+    ) {
+      lastRoomKeys = next
+    }
+    return lastRoomKeys
+  })
+
   function remove(key: string): void {
     if (!byKey.value.has(key)) {
       return
@@ -156,14 +178,15 @@ export function createThreadUnreadStore(
   return {
     entries: computed(() => sortedEntries(byKey.value)),
     count: computed(() => byKey.value.size),
+    roomKeys,
 
     isUnread(accountId, roomId, rootEventId) {
       return byKey.value.has(threadUnreadKey(accountId, roomId, rootEventId))
     },
 
     hasUnreadInRoom(accountId, roomId) {
-      return [...byKey.value.values()].some(
-        (entry) => entry.accountId === accountId && entry.roomId === roomId,
+      return roomKeys.value.has(
+        roomKey({ account_id: accountId, room_id: roomId }),
       )
     },
 

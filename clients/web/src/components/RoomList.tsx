@@ -1,4 +1,4 @@
-import { useSignal } from '@preact/signals'
+import { useComputed, useSignal } from '@preact/signals'
 import { useLocation } from 'preact-iso'
 import {
   useCallback,
@@ -309,6 +309,10 @@ export function RoomList() {
   const activityKeys = filteringUnread
     ? rooms.activityKeys.value
     : EMPTY_UNREAD_KEYS
+  // And rooms whose only unread is a thread, which their rows also dot (#1766).
+  const threadKeys = filteringUnread
+    ? threadUnread.roomKeys.value
+    : EMPTY_UNREAD_KEYS
   const navigateToRoom = useCallback(
     (room: RoomDto, path: string) => {
       const key = roomKey(room)
@@ -326,6 +330,7 @@ export function RoomList() {
       favoritesFirst,
       name: nameQuery !== null,
       unreadRooms: unreadKeys.size + activityKeys.size,
+      unreadThreadRooms: threadKeys.size,
     })
     const next = visibleRooms(scopedRooms, {
       accountFilter: selectedSpaceAccount ?? accountFilter,
@@ -338,7 +343,9 @@ export function RoomList() {
       roomTitles,
       hasUnread: (room) => {
         const key = roomKey(room)
-        return unreadKeys.has(key) || activityKeys.has(key)
+        return (
+          unreadKeys.has(key) || activityKeys.has(key) || threadKeys.has(key)
+        )
       },
     })
     if (selectedRooms === null) {
@@ -361,6 +368,7 @@ export function RoomList() {
     roomTitles,
     unreadKeys,
     activityKeys,
+    threadKeys,
     selectedSpaceAccount,
     selectedRooms,
     spaceScope,
@@ -377,7 +385,9 @@ export function RoomList() {
     ? visible.filter((room) => {
         const key = roomKey(room)
         return (
-          rooms.unreadKeys.value.has(key) || rooms.activityKeys.value.has(key)
+          rooms.unreadKeys.value.has(key) ||
+          rooms.activityKeys.value.has(key) ||
+          threadUnread.roomKeys.value.has(key)
         )
       })
     : []
@@ -1638,10 +1648,15 @@ function RoomRow({
   // this row alone.
   const count = rooms.unreadCount(key)
   const messages = rooms.unreadMessageCount(key)
-  // Any unread message bolds the row. Only a room with nothing to badge, such
-  // as a muted one, gets the activity dot in the badge's place (issue #1310).
-  const unread = count > 0 || messages > 0
-  const activity = count === 0 && messages > 0
+  // Computed, so a thread in another room leaves this row alone too.
+  const hasUnreadThread = useComputed(() =>
+    threadUnread.roomKeys.value.has(key),
+  ).value
+  // Any unread message bolds the row. Only a room with nothing to badge gets
+  // the activity dot in the badge's place: a muted one (issue #1310), or one
+  // whose receipt passed a thread reply that nobody opened (#1766).
+  const unread = count > 0 || messages > 0 || hasUnreadThread
+  const activity = unread && count === 0
   const title = roomTitle(room, rooms.titles.value)
   const path = roomListPath(room)
   // A touch hold is the browser's drag gesture too. It opens the menu, so on a
@@ -1948,7 +1963,7 @@ function RoomRow({
                 <span
                   class="room-activity-dot"
                   role="img"
-                  aria-label="new messages"
+                  aria-label={messages > 0 ? 'new messages' : 'unread thread'}
                 />
               )}
             </span>

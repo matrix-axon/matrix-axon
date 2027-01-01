@@ -2697,8 +2697,9 @@ select option {
   height: 0.95rem;
 }
 
-/* New messages with nothing to badge, such as in a muted room. Neutral, not
-   the accent: the accent badge means "this wants you", and this does not. */
+/* Something unread with nothing to badge: new messages in a muted room, or a
+   thread nobody opened whose reply the room's receipt already covers. Neutral,
+   not the accent: the accent badge means "this wants you", and this does not. */
 .room-activity-dot {
   flex: none;
   width: 0.5rem;
