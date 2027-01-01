@@ -1,3 +1,4 @@
+import { signal } from '@preact/signals'
 import {
   act,
   cleanup,
@@ -2388,7 +2389,7 @@ describe('RoomPage', () => {
     expect(await findByText('body of $old')).toBeTruthy()
   })
 
-  it('does not advance the summary read marker after a jump to date', async () => {
+  it('preserves the read marker and unread count when resuming after a jump to date', async () => {
     const expectedStartTs = new Date(2026, 4, 20).getTime()
     server.use(
       http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
@@ -2438,6 +2439,14 @@ describe('RoomPage', () => {
       `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
     )
     const services = testServices()
+    const resumes = signal(0)
+    let active = true
+    services.readActivity = {
+      ...services.readActivity,
+      resumes,
+      canAutoRead: () => active,
+    }
+    const cleared = vi.spyOn(services.rooms, 'noteUnreadCounts')
     const timeline = services.timelines.acquire(ACCOUNT, ROOM)
     const { findByRole, findByText } = render(
       routedRoomPageWithJumpButton(services),
@@ -2449,6 +2458,9 @@ describe('RoomPage', () => {
         originTs: T0,
       }),
     )
+    await waitFor(() =>
+      expect(cleared).toHaveBeenCalledWith(ACCOUNT, ROOM, 0, 0),
+    )
 
     fireEvent.click(await findByRole('button', { name: 'Jump' }))
     const dialog = await findByRole('dialog', { name: 'Jump to date' })
@@ -2459,9 +2471,20 @@ describe('RoomPage', () => {
 
     await findByText('body of $old')
     await waitFor(() => expect(timeline.atEnd.value).toBe(false))
-    services.rooms.noteTimelineEvent(event('$new-after-jump', T0 + 2))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    active = false
+    await act(() => {
+      services.rooms.noteTimelineEvent(event('$new-after-jump', T0 + 2))
+      services.rooms.noteUnreadCounts(ACCOUNT, ROOM, 3, 0)
+    })
+    const key = `${ACCOUNT}/${ROOM}`
+    expect(services.rooms.unreadCount(key)).toBe(3)
 
+    await act(() => {
+      active = true
+      resumes.value++
+    })
+
+    expect(services.rooms.unreadCount(key)).toBe(3)
     expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toEqual({
       eventId: '$latest',
       originTs: T0,

@@ -1196,16 +1196,10 @@ export function RoomPage() {
   ])
 
   useEffect(() => {
-    // Clear the badge optimistically, since opening a room normally does read
-    // it and the receipt makes that true a moment later — but *only* while
-    // `unanchored`: the stream is not parked on an anchor of its own, or has
-    // caught up past it (`anchorCaughtUp`: at the live end with the newest row's
-    // bottom on screen, which is where a notification tap lands). An anchor not
-    // yet caught up opens parked in history (a search hit, a permalink), the
-    // server correctly refuses to advance the read receipt past what was
-    // displayed (ADR 0089), and zeroing here would claim messages below the
-    // anchor as read: the badge disappears for the session and returns on the
-    // next load, which is worse than never clearing.
+    // Clear the badge optimistically only when the view can acknowledge the
+    // newest events. A jump to date parks the stream in history without adding
+    // an anchor to the URL. When the window regains focus there, the unread
+    // badge must stay up until the stream catches up and can send a receipt.
     //
     // It also waits on this room's threads being known read. Opening a room does
     // not read its threads, so clearing here left the user looking at a room
@@ -1214,14 +1208,16 @@ export function RoomPage() {
     // thread-summary and marker reads, and it re-fires as soon as the last
     // unread thread is opened, which is when the two agree again.
     if (
-      unanchored &&
+      showingNewestEvents &&
+      !timeline.loading.value &&
       roomHasNoKnownUnreadThreads &&
       readActivity.canAutoRead()
     ) {
       rooms.noteUnreadCounts(accountId, roomId, 0, 0)
     }
   }, [
-    unanchored,
+    showingNewestEvents,
+    timeline.loading.value,
     roomHasNoKnownUnreadThreads,
     rooms,
     accountId,
