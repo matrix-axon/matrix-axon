@@ -14,6 +14,8 @@ export interface ReadActivity {
   /** Recheck the open timelines even when no new events have arrived. */
   resumes: ReadonlySignal<number>
   canAutoRead(): boolean
+  /** Record a user action delivered outside the page, such as a notification tap. */
+  recordInteraction(): void
   connect(): () => void
 }
 
@@ -32,21 +34,24 @@ export function createReadActivity(): ReadActivity {
       resumes.value++
     }
   }
-  const onActivity = (event: Event) => {
-    if (!event.isTrusted || !inForeground()) {
-      return
-    }
+  const recordInteraction = () => {
     const now = Date.now()
     const wasIdle = !recentlyActive(now)
     lastActivity = now
-    if (wasIdle) {
+    if (wasIdle && inForeground()) {
       resumes.value++
+    }
+  }
+  const onActivity = (event: Event) => {
+    if (event.isTrusted && inForeground()) {
+      recordInteraction()
     }
   }
 
   return {
     resumes,
     canAutoRead,
+    recordInteraction,
     connect() {
       window.addEventListener('focus', resumeIfActive)
       document.addEventListener('visibilitychange', resumeIfActive)

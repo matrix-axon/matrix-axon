@@ -849,6 +849,7 @@ function ShellChrome() {
     threadUnread,
     verification,
     platform: svcPlatform,
+    readActivity,
     timelineMediaExpanded,
     encryptionRecovery,
   } = useServices()
@@ -931,8 +932,9 @@ function ShellChrome() {
       const url = notificationPath(click)
       location.route(url)
       setTap({ url, controller: new AbortController() })
+      readActivity.recordInteraction()
     })
-  }, [svcPlatform, location])
+  }, [svcPlatform, location, readActivity])
 
   useEffect(() => {
     if (!exclusiveModal) {

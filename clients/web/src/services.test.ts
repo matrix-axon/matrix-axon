@@ -467,7 +467,7 @@ describe('connectLiveRooms', () => {
   })
 })
 
-function threadUnreadHarness(now: () => number) {
+function threadUnreadHarness(now: () => number, canAutoRead = () => true) {
   let socket: FakeWebSocket | undefined
   const live = createLiveConnection({
     socketFactory: () => {
@@ -487,12 +487,12 @@ function threadUnreadHarness(now: () => number) {
     accounts,
     threadUnread,
     activeThread,
-    () => true,
+    canAutoRead,
     now,
   )
   live.start()
   socket!.emitOpen()
-  return { threadUnread, socket: () => socket! }
+  return { threadUnread, activeThread, socket: () => socket! }
 }
 
 const threadReplyFrame = (originTs: number) =>
@@ -531,6 +531,23 @@ describe('connectLiveThreadUnread', () => {
     const { threadUnread, socket } = threadUnreadHarness(() => T0)
     socket().emitMessage(threadReplyFrame(T0 - 365 * 24 * 60 * 60_000))
     expect(threadUnread.count.value).toBe(0)
+  })
+
+  it('only suppresses badges for the open thread while automatic reads are allowed', () => {
+    let active = true
+    const { threadUnread, activeThread, socket } = threadUnreadHarness(
+      () => T0,
+      () => active,
+    )
+    activeThread.value = { accountId: ACCT, roomId: ROOM, rootEventId: '$root' }
+
+    socket().emitMessage(threadReplyFrame(T0 + 1000))
+    expect(threadUnread.count.value).toBe(0)
+    active = false
+    socket().emitMessage(threadReplyFrame(T0 + 2000))
+    expect(threadUnread.entries.value).toMatchObject([
+      { rootEventId: '$root', latestEventId: `$reply-${T0 + 2000}` },
+    ])
   })
 })
 

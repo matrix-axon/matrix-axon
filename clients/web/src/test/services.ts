@@ -251,6 +251,7 @@ export function testServices(
   const readActivity = {
     resumes: signal(0),
     canAutoRead: () => true,
+    recordInteraction: () => {},
     connect: () => () => {},
   }
   const composerFocus = signal(0)

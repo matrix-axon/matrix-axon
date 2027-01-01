@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
-import { ACCOUNT_ID, ROOM_ID, ROOM_URL, signIn } from './helpers'
+import { ACCOUNT_ID, ROOM_ID, ROOM_URL, signIn, storageKey } from './helpers'
 
 const ROOT = '$root'
 
@@ -32,6 +32,15 @@ async function openRoom(page: Page) {
       },
     }),
   )
+  await page.route(/\/events\/[^/?]+$/, (route) => {
+    const id = decodeURIComponent(
+      new URL(route.request().url()).pathname.split('/').pop() ?? '',
+    )
+    const event = events.find((candidate) => candidate.event_id === id)
+    return event === undefined
+      ? route.fallback()
+      : route.fulfill({ json: { data: event } })
+  })
   const receipts: string[] = []
   const markers: string[] = []
   page.on('request', (request) => {
@@ -171,3 +180,69 @@ test('an open thread stays unread during inactivity and resumes on real input', 
     page.getByRole('button', { name: 'Unread threads', exact: true }),
   ).toBeVisible()
 })
+
+for (const isReply of [false, true]) {
+  test(`a notification tap resumes reads after idle for a ${isReply ? 'thread reply' : 'room message'}`, async ({
+    page,
+  }) => {
+    // Intercept the OS notification surface and invoke the actual web
+    // notification callback without generating trusted input in the page.
+    await page.addInitScript((key) => {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ version: 1, messageNotifications: true }),
+      )
+      class TestNotification {
+        static permission = 'granted'
+        onclick: (() => void) | null = null
+
+        constructor(_title: string, options: NotificationOptions) {
+          document.documentElement.dataset.testNotification = options.tag
+          window.addEventListener(
+            'test:tap-notification',
+            () => this.onclick?.(),
+            {
+              once: true,
+            },
+          )
+        }
+      }
+      Object.defineProperty(window, 'Notification', { value: TestNotification })
+    }, storageKey('axon.settings'))
+    const room = await openRoom(page)
+    await page.clock.setSystemTime(Date.now() + 5 * 60_000 + 1_000)
+    await setWindowState(page, false, true)
+    const text = 'Message from a notification'
+    const id = room.receive(text, isReply)
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-test-notification',
+      id,
+    )
+
+    if (!isReply) {
+      await setWindowState(page, true, true)
+      await expect(
+        page.locator('.room-stream').getByText(text, { exact: true }),
+      ).toBeVisible()
+      await page.clock.runFor(1_500)
+      expect(room.receipts).not.toContain(id)
+      expect(room.markers).not.toContain(id)
+    }
+
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event('test:tap-notification')),
+    )
+    const surface = page.locator(isReply ? '.thread-panel' : '.room-stream')
+    await expect(surface.getByText(text, { exact: true })).toBeVisible()
+    await expect(page).toHaveURL((url) => url.searchParams.get('event') === id)
+    if (isReply) {
+      // A native wake can deliver the tap before the window gains focus.
+      await page.clock.runFor(1_500)
+      expect(room.receipts).not.toContain(id)
+      expect(room.markers).not.toContain(id)
+      await setWindowState(page, true, true)
+    }
+    await expect.poll(() => room.receipts).toContain(id)
+    await expect.poll(() => room.markers).toContain(id)
+  })
+}
