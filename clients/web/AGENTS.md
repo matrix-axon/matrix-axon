@@ -402,6 +402,9 @@ before starting a milestone.
   The slice must be at the live end and the view must show the bottom edge of the newest rendered row (`.timeline-newest-seen`) after revealing the anchor, for the current scope, anchor, and newest event ID.
   This lets a notification tap (`notificationPath` uses `?event=` and adds `?thread=` for a reply) mark the room or thread read without a room switch.
   Scrolling down from a search hit can satisfy the same check.
+  Keep the newest-row visibility check even when `atEnd` is true.
+  Two corollaries follow from this rule.
+
   - An `?event=` naming a reply in the **open thread** is the panel's anchor,
     not the stream's (`streamAnchor`): the stream cannot render it, loads the
     live end as for a plain `?thread=`, and must not jump toward the reply.
