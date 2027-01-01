@@ -99,7 +99,7 @@ import { isPollEnd } from '../polls'
 import {
   acknowledgedThrough,
   computeRoomReceipt,
-  replyAcknowledged,
+  threadAcknowledgement,
 } from '../timeline/room-receipt'
 import {
   roomListBackPresentation,
@@ -218,6 +218,15 @@ function roomEntryFailureMessage(message: string): string {
     return message
   }
   return `${message}. The homeserver did not finish before Axon's room-entry timeout. The room may still appear after sync catches up; for large federated rooms, try a Matrix.to link with via hints or increase sync.room_entry_timeout_secs.`
+}
+
+/** A loaded event as the receipt rules see it (ADR 0096). */
+function receiptCandidate(event: TimelineEvent) {
+  return {
+    ...event,
+    threadRoot: threadRootId(event),
+    uncounted: isPollEnd(event),
+  }
 }
 
 function serverNameFromUserId(userId: string | null): string | null {
@@ -782,20 +791,43 @@ export function RoomPage() {
   const roomReadMarker = deviceState.readMarker(accountId, roomId)
   // `readMarker()` parses a fresh object on every call, so this names its id.
   const roomReadMarkerId = roomReadMarker?.eventId ?? null
+  /** The loaded events the receipt rules work on, threads included. */
+  const receiptCandidates = useMemo(
+    () =>
+      timeline.events.value
+        .filter(
+          (event) => !hiddenByRedaction(event, hideRedacted, liveThreadRoots),
+        )
+        .map(receiptCandidate),
+    [timeline.events.value, hideRedacted, liveThreadRoots],
+  )
   const isAcknowledged = useMemo(() => {
+    void threadMarkerRevision
     const events = timeline.events.value
-    const through = acknowledgedThrough(events, roomReadMarkerId)
-    return (replyId: string | null | undefined) =>
-      replyAcknowledged(events, replyId, through)
-  }, [timeline.events.value, roomReadMarkerId])
-  // A reply that the room's receipt already covers is still listed as unread,
+    return threadAcknowledgement({
+      events,
+      loaded: receiptCandidates,
+      through: acknowledgedThrough(events, roomReadMarkerId),
+      threadMarker: (rootEventId) =>
+        deviceState.threadReadMarker(accountId, roomId, rootEventId),
+    })
+  }, [
+    timeline.events.value,
+    receiptCandidates,
+    roomReadMarkerId,
+    threadMarkerRevision,
+    deviceState,
+    accountId,
+    roomId,
+  ])
+  // A thread that the room's receipt already covers is still listed as unread,
   // but it must not hold the room's read position back (#1764).
   const unreadThreadCutoff = threadUnread.entries.value
     .filter(
       (entry) =>
         entry.accountId === accountId &&
         entry.roomId === roomId &&
-        !isAcknowledged(entry.latestEventId),
+        !isAcknowledged(entry.rootEventId, entry.latestEventId),
     )
     .reduce<number | null>(
       (oldest, entry) =>
@@ -1397,20 +1429,11 @@ export function RoomPage() {
    */
   const roomReceipt = useMemo(() => {
     void threadMarkerRevision
-    const candidate = (event: TimelineEvent) => ({
-      ...event,
-      threadRoot: threadRootId(event),
-      uncounted: isPollEnd(event),
-    })
     return computeRoomReceipt({
       // Each candidate carries the redaction folded onto it, if any, which
       // `computeRoomReceipt` may name as a bounded extension (#1273).
-      displayed: displayed.map(candidate),
-      loaded: timeline.events.value
-        .filter(
-          (event) => !hiddenByRedaction(event, hideRedacted, liveThreadRoots),
-        )
-        .map(candidate),
+      displayed: displayed.map(receiptCandidate),
+      loaded: receiptCandidates,
       openThread,
       threads: threadSummaryStates.map(({ summary, threadMarker }) => ({
         summary,
@@ -1423,15 +1446,13 @@ export function RoomPage() {
     })
   }, [
     displayed,
-    timeline.events.value,
+    receiptCandidates,
     threadStoresLoaded,
     threadSummaryStates,
     roomMarkerForThreads,
     unreadThreadCutoff,
     isAcknowledged,
     openThread,
-    hideRedacted,
-    liveThreadRoots,
     threadMarkerRevision,
   ])
   const threadReceiptCeiling = roomReceipt.blocker

@@ -352,18 +352,36 @@ On the production instance a thread got a reply that nobody opened, and a main-t
 Reading the room moved the marker and the receipt to that message.
 Later replies in two other threads were read, but the first thread kept the receipt at that message, so the badge stayed until that thread was opened.
 
-A thread's newest reply now holds nothing back when it arrived at or before the event the room's read marker names.
+A thread now holds nothing back when two things are true:
+
+- its newest reply, as the summary or the last live event names it, arrived at or before the event the room's read marker names;
+- so did every loaded reply in it that the thread's own marker does not cover.
+
+The first alone is not enough, because the named reply is not always the last to arrive.
+After a reconnect the missed events load before the summaries are read again, so the name can be out of date.
+It is also the newest by `origin_ts`, so a bridged reply that arrived late with an older timestamp is never named.
+In both cases a later main-timeline message would have acknowledged a reply that nobody opened (review).
+
 The client does not keep the receipt's own position, so the marker stands in for it.
 The two are separate positions (ADR 0089): the marker names the display-last event, by `origin_ts`, and the receipt the arrival-max one.
-A view that moves the marker to an event sends a receipt at or above that event in arrival order, so whatever arrived before the marker's event is covered.
+A view that moves the marker to an event also asks for a receipt at or above that event in arrival order, so whatever arrived before the marker's event is covered.
 The thread is still listed as unread, because nobody has opened it.
 
 The receipt can be ahead of the marker, for example in a portal room whose imported messages arrived late with old timestamps.
 A reply that arrived between the two is covered, but the client cannot tell, so it still holds the receipt back, and the badge stays until its thread is opened.
-That errs toward a badge that stays too long, never toward acknowledging a reply that nobody opened.
+That errs toward a badge that stays too long.
+
+The marker can also be ahead of the receipt, and that errs the other way.
+The marker is stored, while the receipt is debounced and retried only in memory, so closing the tab or staying offline can keep the first and lose the second.
+A reply below the marker then counts as covered although the homeserver has no receipt for it yet.
+The next receipt acknowledges it, as the lost one would have.
+Ruling this out needs the receipt's own position, which the client does not have.
+
+One reply still goes unseen: one that arrived late and whose timestamp is older than the loaded slice.
+It is not loaded, and the summary does not name it.
 
 These still hold the receipt back:
 
 - a reply that arrived after the marker's event, so a main-timeline message does not acknowledge an unread reply that arrived before it;
-- a reply that is not in the loaded slice, whose arrival order is unknown (#234);
+- a thread whose named newest reply is not in the loaded slice, so that its arrival order is unknown (#234);
 - any unread reply, while the marker's event is not loaded or is itself a thread reply.

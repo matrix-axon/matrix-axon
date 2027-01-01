@@ -414,6 +414,27 @@ function renderRoom(
   return { services, reads, ...utils }
 }
 
+/** An open room, with a way to tell it that the connection came back. */
+function renderRecoverable(initial: Parameters<typeof renderRoom>[0] = {}) {
+  const options: Parameters<typeof renderRoom>[0] = { threads: [], ...initial }
+  const recovery = new AbortController()
+  let recover = () => {}
+  options.beforeMount = (services) => {
+    const onRecovery = services.live.onRecovery
+    services.live.onRecovery = (listener) => {
+      recover = () =>
+        listener({
+          reason: 'reconnect',
+          hiddenMs: 0,
+          signal: recovery.signal,
+        } as Parameters<typeof listener>[0])
+      return onRecovery(listener)
+    }
+  }
+  const room = renderRoom(options)
+  return { ...room, options, recovery, recover: () => recover() }
+}
+
 /**
  * Past the sender's own debounce, so "nothing sent" means nothing was going to
  * be sent — not that the timer has yet to fire.
@@ -906,25 +927,25 @@ describe('a thread view names the room receipt (ADR 0096)', () => {
     await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
   })
 
+  /** `$other-reply` is unread in its thread, and covered by `$main`. */
+  const COVERED_UNREAD: Parameters<typeof renderRoom>[0] = {
+    threads: [MAIN_THREAD, OTHER_THREAD],
+    storedRoomMarker: { event_id: MAIN.event_id, origin_ts: MAIN.origin_ts },
+    storedThreadMarkers: [
+      { root: ROOT, eventId: REPLY_2.event_id, originTs: REPLY_2.origin_ts },
+      {
+        root: OTHER_ROOT,
+        eventId: OTHER_ROOT_EVENT.event_id,
+        originTs: OTHER_ROOT_EVENT.origin_ts,
+      },
+    ],
+  }
+
   it('is not held back by an unread reply the receipt already covers (#1764)', async () => {
     // `$other-reply` (2580) is newer than its thread's own marker, so its thread
     // is unread. But the room was read through `$main` (2585), which arrived
     // later, so the receipt already covers it.
-    const { services, reads, findByText } = renderRoom({
-      threads: [MAIN_THREAD, OTHER_THREAD],
-      storedRoomMarker: {
-        event_id: MAIN.event_id,
-        origin_ts: MAIN.origin_ts,
-      },
-      storedThreadMarkers: [
-        { root: ROOT, eventId: REPLY_2.event_id, originTs: REPLY_2.origin_ts },
-        {
-          root: OTHER_ROOT,
-          eventId: OTHER_ROOT_EVENT.event_id,
-          originTs: OTHER_ROOT_EVENT.origin_ts,
-        },
-      ],
-    })
+    const { services, reads, findByText } = renderRoom(COVERED_UNREAD)
     await findByText(`body of ${MAIN.event_id}`)
 
     await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
@@ -937,25 +958,63 @@ describe('a thread view names the room receipt (ADR 0096)', () => {
     // newest reply after its redaction. Hidden events are not candidates for the
     // receipt, but this one is no less covered by `$main` for being hidden.
     const { reads, findByText } = renderRoom({
-      threads: [MAIN_THREAD, OTHER_THREAD],
+      ...COVERED_UNREAD,
       hideRedacted: true,
       otherReplyRedacted: true,
-      storedRoomMarker: {
-        event_id: MAIN.event_id,
-        origin_ts: MAIN.origin_ts,
-      },
-      storedThreadMarkers: [
-        { root: ROOT, eventId: REPLY_2.event_id, originTs: REPLY_2.origin_ts },
-        {
-          root: OTHER_ROOT,
-          eventId: OTHER_ROOT_EVENT.event_id,
-          originTs: OTHER_ROOT_EVENT.origin_ts,
-        },
-      ],
     })
     await findByText(`body of ${MAIN.event_id}`)
 
     await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
+  })
+
+  const LATER_MAIN = event('$later-main', T0 + 2 * MINUTE, 2630)
+
+  it('stays below a reply missed while offline, before the summaries name it', async () => {
+    const missed = event('$missed', T0 + MINUTE, 2620, OTHER_ROOT)
+    const { services, reads, findByText, options, recover } =
+      renderRecoverable(COVERED_UNREAD)
+    await findByText(`body of ${MAIN.event_id}`)
+    await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
+
+    // The timeline answers first, so for a while the thread is still listed
+    // with its old reply, which `$main` covers.
+    options.newerEvents = [LATER_MAIN, missed]
+    options.threads = [
+      MAIN_THREAD,
+      {
+        ...OTHER_THREAD,
+        reply_count: 2,
+        latest_reply_event_id: missed.event_id,
+        latest_reply_ts: missed.origin_ts,
+      },
+    ]
+    options.threadsSlow = true
+    recover()
+    await findByText(`body of ${LATER_MAIN.event_id}`)
+    await settleReceipts()
+
+    expect(reads).not.toContain(LATER_MAIN.event_id)
+    expect(services.deviceState.readMarker(ACCOUNT, ROOM)?.eventId).toBe(
+      MAIN.event_id,
+    )
+  })
+
+  it('stays below a reply that arrived late with an older timestamp', async () => {
+    // The summary names the newest reply by `origin_ts`, so it never names
+    // `$backfilled`, which arrived after everything the reader has seen.
+    // It comes in while the thread is listed: on a fresh load the timeline can
+    // win against the summaries, which is a separate problem (#1768).
+    const { reads, findByText, options, recover } =
+      renderRecoverable(COVERED_UNREAD)
+    await findByText(`body of ${MAIN.event_id}`)
+    await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
+
+    options.newerEvents = [LATER_MAIN, BACKFILLED_REPLY]
+    recover()
+    await findByText(`body of ${LATER_MAIN.event_id}`)
+    await settleReceipts()
+
+    expect(reads).not.toContain(LATER_MAIN.event_id)
   })
 
   it('stays below an unread reply that nothing has acknowledged', async () => {
@@ -1169,27 +1228,6 @@ describe('a reply of my own from another client', () => {
         services.deviceState.threadReadMarker(ACCOUNT, ROOM, ROOT)?.eventId,
       ).toBe('$my-reply'),
     )
-
-  /** An open room, with a way to tell it that the connection came back. */
-  function renderRecoverable() {
-    const options: Parameters<typeof renderRoom>[0] = { threads: [] }
-    const recovery = new AbortController()
-    let recover = () => {}
-    options.beforeMount = (services) => {
-      const onRecovery = services.live.onRecovery
-      services.live.onRecovery = (listener) => {
-        recover = () =>
-          listener({
-            reason: 'reconnect',
-            hiddenMs: 0,
-            signal: recovery.signal,
-          } as Parameters<typeof listener>[0])
-        return onRecovery(listener)
-      }
-    }
-    const room = renderRoom(options)
-    return { ...room, options, recovery, recover: () => recover() }
-  }
 
   it('is not flagged as new when the room is opened', async () => {
     const { services, findByText } = renderRoom({
