@@ -3,6 +3,36 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.4.3 - 2027-01-01
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* feat(server): report room-key backup coverage before a recovery reset (#1636) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1736
+* feat(web): check room-key backups before an encryption recovery reset (#1636) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1737
+* fix(web): update js-yaml to 4.3.3 to resolve GHSA-2xrw-5p2q-h55j by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1744
+* fix(server): say when no browser approval arrived for a recovery reset by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1738
+* fix(web): name the account to approve a recovery reset as by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1739
+* fix(client): update zbus to 5.19.3 for RUSTSEC-2026-0752 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1769
+#### Features
+* feat(server): send polls, votes and poll ends (ADR 0155 step 2) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1731
+* feat(web): show polls and vote in them (ADR 0155 step 3) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1734
+* feat(web): Offer an encryption choice when starting DMs by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1727
+* feat(tui): show, vote in, create and end polls (ADR 0155 step 5) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1746
+* feat(web): create and end polls, and one composer menu (ADR 0155 step 4) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1745
+* feat(server): read enabled image packs and announce pack changes (ADR 0156) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1763
+* feat(web): show the activity dot on a room whose only unread is a thread by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1767
+#### Bug Fixes
+* fix(web): catch up threads after a reconnect, and never flag my own reply by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1733
+#### Documentation
+* docs(adr): propose image pack management (ADR 0156) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1748
+#### Build and CI
+* ci: keep macOS release builds from losing the runner race by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1735
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.4.2...v0.4.3
+
 ## v0.4.2 - 2026-12-30
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
