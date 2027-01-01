@@ -1789,6 +1789,11 @@ pub struct CapabilitiesDto {
     /// client offers to create, vote in or end a poll only when this is true.
     #[schema(required = false)]
     pub polls: bool,
+    /// `GET`, `POST` and `PUT …/image-packs…` and `…/rooms/{room_id}/image-packs`
+    /// are available (ADR 0156 section 5). A client offers to create, edit or
+    /// enable a pack only when this is true.
+    #[schema(required = false)]
+    pub image_pack_management: bool,
 }
 
 /// Request body for reacting to an event (`POST …/events/{event_id}/reactions`).

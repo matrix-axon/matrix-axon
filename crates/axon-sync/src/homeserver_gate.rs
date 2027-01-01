@@ -947,6 +947,8 @@ impl GateError for GatewayError {
             | GatewayError::AccountNotActive(_)
             | GatewayError::NotConnected(_)
             | GatewayError::RoomNotFound(_)
+            | GatewayError::ImagePackNotFound(_)
+            | GatewayError::ImagePack(_)
             | GatewayError::NoEvents(_)
             | GatewayError::Internal(_)
             | GatewayError::Undecryptable(_)

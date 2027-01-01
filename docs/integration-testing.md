@@ -122,6 +122,23 @@ CASES=late-arrivals COMPOSE_PROJECT_NAME=gap-late AXON_PORT=18081 \
 It takes the same `POSTGRES_PORT`, `SYNAPSE_PORT`, `TIMEOUT` and `KEEP_UP` knobs as the re-decryption script, plus `BURST`, which must be at least 45, and `CASES`, which picks the runs.
 Choose the `gap-fill` suite in `.github/workflows/integration.yml` to run it in CI.
 
+## Image packs (ADR 0156)
+
+`scripts/image-pack-test.sh` checks creating, editing and enabling image packs ([ADR 0156](adr/0156-image-pack-management.md)).
+Two users of one axon share a room where both may change packs, and each is also logged in directly to Synapse, as another client would be.
+A small proxy between axon and Synapse loses the response to one `createRoom`.
+It also holds the last create between writing the pack and enabling it, and the script kills axon there; the retry after the restart must finish it.
+
+```sh
+scripts/image-pack-test.sh
+# Ports taken locally, and a build you already have:
+POSTGRES_PORT=55432 SYNAPSE_PORT=18008 AXON_BIN=target/debug/axon-server scripts/image-pack-test.sh
+```
+
+It takes the same `POSTGRES_PORT`, `SYNAPSE_PORT`, `AXON_PORT`, `TIMEOUT` and `KEEP_UP` knobs as the gap-fill script, plus `PROXY_PORT`.
+Once axon is built it takes about a minute.
+It is not part of CI.
+
 ## Matrix OAuth QR interoperability (ADR 0097)
 
 The same manual integration workflow exposes five pinned Synapse + MAS lanes: `matrix-oauth-api`, `matrix-oauth-acquire`, `matrix-oauth-grant`, `matrix-oauth-browser`, and `matrix-oauth-unsupported`.

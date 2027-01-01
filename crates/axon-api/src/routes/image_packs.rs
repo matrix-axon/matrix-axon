@@ -1,6 +1,6 @@
 //! Discovery for custom reaction and sticker pickers, backed by cached state.
 
-use axon_core::image_pack::{parse_image_pack, MAX_ROOM_PACKS};
+use axon_core::image_pack::{parse_image_pack, PackImage, MAX_ROOM_PACKS};
 use axon_store::{ImagePackRow, Store};
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use crate::dto::StickerInfoDto;
 use crate::extract::{Path, Query};
 use crate::response::{ApiError, ApiResponse};
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ImagePackUsage {
     #[default]
@@ -95,6 +95,28 @@ pub struct CustomEmojiDto {
     pub emoticon: bool,
     pub sticker: bool,
     pub info: Option<StickerInfoDto>,
+}
+
+impl CustomEmojiDto {
+    /// Sets `partial` when the image's metadata had to be left out.
+    pub(super) fn new(image: PackImage, partial: &mut bool) -> Self {
+        Self {
+            shortcode: image.shortcode,
+            url: image.url,
+            body: image.body,
+            emoticon: image.emoticon,
+            sticker: image.sticker,
+            info: image
+                .info
+                .and_then(|info| match serde_json::from_value(info) {
+                    Ok(info) => Some(info),
+                    Err(_) => {
+                        *partial = true;
+                        None
+                    }
+                }),
+        }
+    }
 }
 
 /// List custom emoji packs
@@ -197,22 +219,7 @@ pub async fn room_emoji_packs(
         let images: Vec<_> = selected
             .into_iter()
             .take(remaining)
-            .map(|image| CustomEmojiDto {
-                shortcode: image.shortcode,
-                url: image.url,
-                body: image.body,
-                emoticon: image.emoticon,
-                sticker: image.sticker,
-                info: image
-                    .info
-                    .and_then(|info| match serde_json::from_value(info) {
-                        Ok(info) => Some(info),
-                        Err(_) => {
-                            partial = true;
-                            None
-                        }
-                    }),
-            })
+            .map(|image| CustomEmojiDto::new(image, &mut partial))
             .collect();
         tracing::debug!(%account_id, %room_id, source_room_id = ?row.room_id,
             event_id = ?row.event_id, ?source, usage = ?query.usage, image_count = images.len(),

@@ -48,7 +48,8 @@ The pacing ceiling is about 32 messages per second before query and parsing time
 Until a historical row is repaired, its previous media authorization behavior applies.
 Historical repair bounds each loaded content object to 128 KiB; oversized objects receive an empty projection.
 Clients may send an optional shortcode with a custom reaction, or send an existing pack image through `send-sticker` as a standalone `m.sticker` event.
-See [Custom emoji discovery](custom-emoji.md) for limits, sync behavior, inheritance, sending, and diagnostics.
+The `image-packs` endpoints create, edit, delete and enable packs.
+See [Custom emoji discovery](custom-emoji.md) for limits, sync behavior, inheritance, managing packs, sending, and diagnostics.
 
 Polls (MSC3381) are counted by the server, since the homeserver does not count them ([ADR 0155](adr/0155-polls.md)).
 The start and end events of a poll carry a `poll` object on timeline reads, and `GET /v1/accounts/{account_id}/events/{event_id}/poll` reads one poll by its start event and adds who voted for each answer.

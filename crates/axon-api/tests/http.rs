@@ -19,6 +19,8 @@
 #[path = "http/base_path.rs"]
 mod base_path;
 mod common;
+#[path = "http/image_pack_management.rs"]
+mod image_pack_management;
 #[path = "http/image_packs.rs"]
 mod image_packs;
 #[path = "http/linked_events.rs"]

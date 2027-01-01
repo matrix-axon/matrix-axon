@@ -3,7 +3,21 @@
 
 use serde_json::Value;
 
+pub mod edit;
+
+/// The stable type first, which is the one new packs are written as. It wins
+/// over a legacy pack with the same state key, even when it has been cleared.
 pub const ROOM_PACK_TYPES: [&str; 2] = ["m.room.image_pack", "im.ponies.room_emotes"];
+/// The type of a room that only holds packs, which Axon gives the one it
+/// creates for a user's own (ADR 0156 section 2; unstable MSC4476).
+pub const OWN_PACK_ROOM_TYPE: &str = "com.beeper.image_pack";
+/// Every type a room that only holds packs may have: [`OWN_PACK_ROOM_TYPE`],
+/// what MSC4476 proposes, and gomuks's.
+pub const PACK_ROOM_TYPES: [&str; 3] = [
+    OWN_PACK_ROOM_TYPE,
+    "m.image_pack",
+    "fi.mau.msc2545.image_pack",
+];
 pub const PERSONAL_PACK_TYPE: &str = "im.ponies.user_emotes";
 /// Global account data naming the room packs a user has enabled in every
 /// room. The stable list wins over the legacy one whenever the account has it.
@@ -13,6 +27,10 @@ pub const MAX_ENABLED_PACKS: usize = 256;
 pub const MAX_PACK_BYTES: usize = 131_072;
 pub const MAX_PACK_IMAGES: usize = 512;
 pub const MAX_ROOM_PACKS: usize = 64;
+/// UTF-8 bytes of a pack's display name.
+pub const MAX_PACK_NAME: usize = 256;
+/// UTF-8 bytes of a pack's attribution, and of an image's description.
+pub const MAX_PACK_TEXT: usize = 1024;
 /// Non-control ECMAScript String.trim() whitespace, shared with SQL aggregates.
 pub const SHORTCODE_TRIM_CHARS: &str = concat!(
     " \u{00a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}",
@@ -25,13 +43,36 @@ pub struct ImagePack {
     pub avatar_url: Option<String>,
     /// Untrusted text crediting the pack's creator or source.
     pub attribution: Option<String>,
+    /// What images that declare no usage of their own are for.
+    pub usage: PackUsage,
     pub images: Vec<PackImage>,
+    /// Source keys of examined entries that are not in `images`, because they
+    /// are malformed or for neither use. They still take up their shortcode.
+    pub unusable: Vec<String>,
     /// Malformed entries were skipped, or a resource limit was reached.
     pub partial: bool,
 }
 
+/// What a pack's images are offered as. A pack that declares nothing is for
+/// both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackUsage {
+    pub emoticon: bool,
+    pub sticker: bool,
+}
+
+impl PackUsage {
+    pub const BOTH: Self = Self {
+        emoticon: true,
+        sticker: true,
+    };
+}
+
 #[derive(Debug, Clone)]
 pub struct PackImage {
+    /// The entry's key in the pack, which an edit names it by. The same as
+    /// `shortcode` unless another client wrote one with outer whitespace.
+    pub key: String,
     pub shortcode: String,
     pub url: String,
     pub body: Option<String>,
@@ -143,39 +184,51 @@ pub fn parse_image_pack(content: &Value) -> Option<ImagePack> {
     let metadata = content.get("pack");
     let pack_usage = metadata.and_then(|p| p.get("usage"));
     let mut pack = ImagePack {
-        display_name: text(metadata.and_then(|p| p.get("display_name")), 256),
+        display_name: text(metadata.and_then(|p| p.get("display_name")), MAX_PACK_NAME),
         avatar_url: mxc(metadata.and_then(|p| p.get("avatar_url"))),
-        attribution: text(metadata.and_then(|p| p.get("attribution")), 1024),
+        attribution: text(metadata.and_then(|p| p.get("attribution")), MAX_PACK_TEXT),
+        usage: image_usage(pack_usage).map_or(PackUsage::BOTH, |(emoticon, sticker)| PackUsage {
+            emoticon,
+            sticker,
+        }),
         images: Vec::new(),
+        unusable: Vec::new(),
         partial: images.len() > MAX_PACK_IMAGES,
     };
     // serde_json's default object representation orders keys deterministically.
     // Bound entries examined as well as entries returned, including bad entries.
-    for (name, image) in images.iter().take(MAX_PACK_IMAGES) {
-        let Some(name) = reaction_shortcode(name) else {
-            pack.partial = true;
+    for (key, image) in images.iter().take(MAX_PACK_IMAGES) {
+        let mut skip = |malformed: bool| {
+            pack.partial |= malformed;
+            pack.unusable.push(key.clone());
+        };
+        let Some(name) = reaction_shortcode(key) else {
+            skip(true);
             continue;
         };
         let Some(image) = image.as_object() else {
-            pack.partial = true;
+            skip(true);
             continue;
         };
         let (emoticon, sticker) = match image_usage(image.get("usage").or(pack_usage)) {
-            Some((false, false)) => continue,
+            Some((false, false)) => {
+                skip(false);
+                continue;
+            }
             Some(usage) => usage,
             None => {
-                pack.partial = true;
+                skip(true);
                 continue;
             }
         };
         let Some(url) = mxc(image.get("url")) else {
-            pack.partial = true;
+            skip(true);
             continue;
         };
         // Keep the first usable image in deterministic source-key order.
         // Never return ambiguous normalized keys within one pack.
         if !names.insert(name) {
-            pack.partial = true;
+            skip(true);
             continue;
         }
         let info = image.get("info").and_then(sticker_info);
@@ -183,9 +236,10 @@ pub fn parse_image_pack(content: &Value) -> Option<ImagePack> {
             pack.partial = true;
         }
         pack.images.push(PackImage {
+            key: key.clone(),
             shortcode: name.to_owned(),
             url,
-            body: text(image.get("body"), 1024),
+            body: text(image.get("body"), MAX_PACK_TEXT),
             emoticon,
             sticker,
             info,

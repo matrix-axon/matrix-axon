@@ -268,6 +268,8 @@ fn gateway_to_fetch(err: GatewayError) -> FetchError {
         | GatewayError::EventTooLarge
         | GatewayError::NoEvents(_)
         | GatewayError::PreviewsChanged
+        | GatewayError::ImagePackNotFound(_)
+        | GatewayError::ImagePack(_)
         | GatewayError::PushRulesChanged
         | GatewayError::TrustRefused(_) => {
             FetchError::Internal("send-only gateway error reached media fetch adapter".into())

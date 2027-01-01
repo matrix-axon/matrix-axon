@@ -108,8 +108,9 @@ pub use search::{
     SearchHit, SearchHits, SearchQuery, SearchQueryError, SearchQueryParams, SearchSort,
 };
 pub use sender::{
-    AccountActionsSender, EphemeralSender, LeaveOutcome, MembershipSender, MessageSender,
-    NotificationSettingsSender, PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
+    AccountActionsSender, EphemeralSender, ImagePackSender, LeaveOutcome, MembershipSender,
+    MessageSender, NotificationSettingsSender, PowerLevelsSender, RoomEntrySender,
+    RoomSettingsSender, SendError,
 };
 pub use state::{AppState, BasePathSetupError, BootstrapConfig, ManagementConfig, WebClientConfig};
 pub use sync_state::SyncStateProvider;
@@ -118,7 +119,7 @@ pub use trust::{CurrentTrust, SenderTrustService, TrustBundle, TrustError, Trust
 pub use upload_limit::{UploadLimit, UploadLimitProvider};
 pub use uploads::{
     ClaimedBody, ClaimedFile, ClaimedUpload, SendThumbnail, SendThumbnailer, StageUploadError,
-    StageUploadRequest, StagedUpload, StagedUploadService, UploadStream,
+    StageUploadRequest, StagedUpload, StagedUploadService, UploadStream, MAX_PACK_IMAGE_BYTES,
 };
 pub use verification::{FlowStage, FlowSummary, VerificationService, VerifyError};
 pub use web::web_client_embedded;
@@ -512,6 +513,27 @@ fn routes(state: AppState) -> Router {
         .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/emoji-packs",
             get(routes::image_packs::room_emoji_packs),
+        )
+        // Managing packs (ADR 0156). A state key may be empty, so it travels in
+        // the query or the body and never in the path.
+        .route(
+            "/v1/accounts/{account_id}/image-packs",
+            get(routes::image_pack_management::list_image_packs)
+                .post(routes::image_pack_management::create_image_pack),
+        )
+        .route(
+            "/v1/accounts/{account_id}/image-packs/images",
+            post(routes::image_pack_management::upload_pack_image),
+        )
+        .route(
+            "/v1/accounts/{account_id}/image-packs/enabled",
+            put(routes::image_pack_management::set_image_pack_enabled),
+        )
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/image-packs",
+            get(routes::image_pack_management::room_image_packs)
+                .patch(routes::image_pack_management::edit_image_pack)
+                .delete(routes::image_pack_management::delete_image_pack),
         )
         // Pending invites (ADR 0091). Cross-account like `/v1/rooms`; accept
         // and reject reuse the existing join / leave verbs.

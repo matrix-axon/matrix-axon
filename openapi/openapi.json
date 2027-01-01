@@ -2266,6 +2266,444 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/image-packs": {
+      "get": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "List image packs",
+        "description": "Every pack the account can use: the legacy personal pack and the packs of\nevery joined room, without their images, and the enabled packs that are not\namong them. A cleared pack is not listed. At most 1,000 packs and 256 enabled\nentries are.\n\nRead from Axon's own copy of room state, so a pack written a moment ago may\nnot be in it until it has synced; a change to what is enabled is there at\nonce. Read it again when `room_details.changed` names `image_packs` or\n`space_graph`, or `account_data.changed` carries one of the pack types, for\nthe account.",
+        "operationId": "list_image_packs",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account's image packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImagePacksDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account unknown or inactive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "Create an image pack",
+        "description": "Create a pack for a room, or for the user alone when `room_id` is omitted.\nThe user's own packs share one private room, which Axon creates with the\nfirst of them, and are always enabled.\n\nSafe to retry with the same `state_key` and body: a pack an earlier try\ncreated is returned as it is now, and enabling it is finished if that did not\nhappen. A pack for a room is written as `m.room.image_pack` only.",
+        "operationId": "create_image_pack",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateImagePackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The pack, with its images",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImagePackDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or shortcode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account not active, or the room does not let it add a pack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`image_pack_too_large`: over 512 images or the event size limit. Nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); the pack may still have been created, and a retry finds it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/image-packs/enabled": {
+      "put": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "Enable or disable an image pack",
+        "description": "Offer a pack in every room, or stop. Changes `m.image_pack.rooms`, and\n`im.ponies.emote_rooms` for clients that only know that. A read straight\nafterwards has the change. A pack that is gone can be disabled. At most 256\ncan be enabled.",
+        "operationId": "set_image_pack_enabled",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableImagePackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The list is as asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Value"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or too many enabled packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account not active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); the change may still take effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/image-packs/images": {
+      "post": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "Upload an image for a pack",
+        "description": "Upload a staged image to the homeserver, for a pack to be saved later. A\nPNG, JPEG, GIF or WebP, recognized by its bytes and not by its declared type,\nof at most 10 MiB and 16,384 pixels a side. Axon reads its dimensions. Pack\nimages are never encrypted, even in an encrypted room. One that is never put\nin a pack stays on the homeserver.",
+        "operationId": "upload_pack_image",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadPackImageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Image uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_UploadedPackImageDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an image a pack can hold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account not active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or upload not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Image over 10 MiB, or over the account's upload limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/link-previews/generate": {
       "post": {
         "tags": [
@@ -6089,6 +6527,358 @@
           },
           "500": {
             "description": "Internal database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/rooms/{room_id}/image-packs": {
+      "get": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "List a room's image packs",
+        "description": "The room's own packs, without their images, and whether the account may add\none. With `state_key`, only that pack, with its images. Read from Axon's own\ncopy of room state, as `GET …/image-packs` is.",
+        "operationId": "room_image_packs",
+        "parameters": [
+          {
+            "name": "state_key",
+            "in": "query",
+            "description": "Return only this pack, with its images. An empty value is a valid key.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The room's image packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RoomImagePacksDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account inactive, joined room not known locally, or no such pack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "Delete an image pack",
+        "description": "Stop enabling a pack for this account, then clear it for everyone. Matrix\ncannot remove a state event, so the pack is left empty, which every client\nreads as no pack. Deleting a pack that is already cleared succeeds.",
+        "operationId": "delete_image_pack",
+        "parameters": [
+          {
+            "name": "state_key",
+            "in": "query",
+            "description": "The pack to delete. An empty value is a valid key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pack deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Value"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account not active, or the room does not let it change packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or pack not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); the change may still take effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "image-packs"
+        ],
+        "summary": "Edit an image pack",
+        "description": "Change one pack. The changes are applied to what the homeserver has now, so\npeople editing different images do not undo each other, and fields Axon does\nnot know are kept. A pack is written in the form or forms it already has,\nstable or legacy. The response is the whole pack afterwards.\n\nEvery new or renamed shortcode follows the specification's grammar. Ones\nother clients wrote that do not are left alone, and can be renamed or\nremoved.",
+        "operationId": "edit_image_pack",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditImagePackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The pack, with its images",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImagePackDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or shortcode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account not active, or the room does not let it change packs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or pack not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`image_pack_shortcode_taken` or `image_pack_shortcode_missing`. Nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImagePackConflictResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`image_pack_too_large`: over 512 images or the event size limit. Nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); the change may still take effect",
             "content": {
               "application/json": {
                 "schema": {
@@ -14857,6 +15647,10 @@
                 "type": "boolean",
                 "description": "An edit accepts `url_previews` and carries a message's previews forward\nwhen it omits them (ADR 0132 section 8)."
               },
+              "image_pack_management": {
+                "type": "boolean",
+                "description": "`GET`, `POST` and `PUT …/image-packs…` and `…/rooms/{room_id}/image-packs`\nare available (ADR 0156 section 5). A client offers to create, edit or\nenable a pack only when this is true."
+              },
               "media_upload_kinds": {
                 "type": "array",
                 "items": {
@@ -15420,6 +16214,156 @@
               },
               "thumbnail_status": {
                 "$ref": "#/components/schemas/PreviewThumbnailStatus"
+              }
+            }
+          }
+        }
+      },
+      "ApiResponse_ImagePackDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "An image pack, as a settings page lists it or an editor opens it.",
+            "required": [
+              "event_type",
+              "usage",
+              "image_count",
+              "unusable_shortcodes",
+              "own",
+              "enabled",
+              "can_edit",
+              "partial"
+            ],
+            "properties": {
+              "attribution": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Untrusted text crediting the pack's creator or source."
+              },
+              "avatar_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "can_edit": {
+                "type": "boolean",
+                "description": "The account's power level lets it change the pack. False while the\naccount is not connected. The homeserver has the last word."
+              },
+              "display_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "enabled": {
+                "type": "boolean",
+                "description": "The user has enabled it in every room. False for the personal pack,\nwhich is offered everywhere without being in the enabled list."
+              },
+              "event_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Null for the personal pack, and for a pack just written when the\nhomeserver gave no ID for it."
+              },
+              "event_type": {
+                "type": "string",
+                "description": "The type it is stored as, stable or legacy."
+              },
+              "image_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "images": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/CustomEmojiDto"
+                },
+                "description": "Only when one pack was asked for or written, and null otherwise. Each\n`shortcode` is the image's exact key in the pack, which an edit names it\nby; one from another client may have outer whitespace that\n`…/emoji-packs` trims."
+              },
+              "own": {
+                "type": "boolean",
+                "description": "It is in a pack room this account created, so it is one of the user's own\npacks, whether or not they have shared the room since."
+              },
+              "partial": {
+                "type": "boolean",
+                "description": "Some of the content is malformed or over a limit, and was left out."
+              },
+              "room_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The room that holds the pack. Null for the account's legacy personal\npack, which can be read and not changed."
+              },
+              "state_key": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Null for the personal pack. An empty string is a valid key."
+              },
+              "unusable_shortcodes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Keys of entries that Axon cannot show, which an edit can remove. Empty\nwhen `images` is null."
+              },
+              "usage": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ImagePackUsage"
+                },
+                "description": "What the pack is for. A legacy pack's images can each say otherwise."
+              }
+            }
+          }
+        }
+      },
+      "ApiResponse_ImagePacksDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "packs",
+              "unavailable",
+              "partial"
+            ],
+            "properties": {
+              "packs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ImagePackDto"
+                },
+                "description": "The legacy personal pack first, then by room ID and state key."
+              },
+              "partial": {
+                "type": "boolean",
+                "description": "There are more packs or enabled entries than are listed."
+              },
+              "unavailable": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UnavailableImagePackDto"
+                },
+                "description": "Enabled packs that are not in `packs`. They can still be disabled."
               }
             }
           }
@@ -16571,6 +17515,40 @@
           }
         }
       },
+      "ApiResponse_RoomImagePacksDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "packs",
+              "can_add",
+              "partial"
+            ],
+            "properties": {
+              "can_add": {
+                "type": "boolean",
+                "description": "The account's power level lets it add a pack to this room. False while\nthe account is not connected."
+              },
+              "packs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ImagePackDto"
+                },
+                "description": "By state key. Only the addressed pack when `state_key` was given."
+              },
+              "partial": {
+                "type": "boolean",
+                "description": "The room has more packs than are listed."
+              }
+            }
+          }
+        }
+      },
       "ApiResponse_RoomInfoDto": {
         "type": "object",
         "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
@@ -17253,6 +18231,31 @@
                     "description": "Placement for imported portal history, present when display ordering\nis requested and the room's setup events are available."
                   }
                 ]
+              }
+            }
+          }
+        }
+      },
+      "ApiResponse_UploadedPackImageDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "An uploaded pack image, as `POST` and `PATCH` take it.",
+            "required": [
+              "url",
+              "info"
+            ],
+            "properties": {
+              "info": {
+                "$ref": "#/components/schemas/StickerInfoDto"
+              },
+              "url": {
+                "type": "string"
               }
             }
           }
@@ -19576,6 +20579,10 @@
             "type": "boolean",
             "description": "An edit accepts `url_previews` and carries a message's previews forward\nwhen it omits them (ADR 0132 section 8)."
           },
+          "image_pack_management": {
+            "type": "boolean",
+            "description": "`GET`, `POST` and `PUT …/image-packs…` and `…/rooms/{room_id}/image-packs`\nare available (ADR 0156 section 5). A client offers to create, edit or\nenable a pack only when this is true."
+          },
           "media_upload_kinds": {
             "type": "array",
             "items": {
@@ -19647,6 +20654,66 @@
           "user_id": {
             "type": "string",
             "description": "The other participant's Matrix id (`@user:server`)."
+          }
+        }
+      },
+      "CreateImagePackRequest": {
+        "type": "object",
+        "required": [
+          "state_key"
+        ],
+        "properties": {
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 1,024 bytes."
+          },
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 256 bytes."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Also enable the pack in every room."
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackImageInput"
+            }
+          },
+          "room_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The room to put the pack in, for everyone there. Omitted, the pack is\nthe user's own, in a private room that only holds their packs, and is\nalways enabled."
+          },
+          "state_key": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A new UUID for this pack, kept across retries of the same request: a\nretry returns the pack an earlier try created, and never makes a second."
+          },
+          "usage": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ImagePackUsage"
+            },
+            "description": "Omitted, the pack is for both."
           }
         }
       },
@@ -20275,6 +21342,74 @@
           "not_found"
         ]
       },
+      "EditImagePackRequest": {
+        "type": "object",
+        "description": "Changes to one pack. What is not named stays as it is. Removals apply first,\nthen all the renames together, then `images`.",
+        "required": [
+          "state_key"
+        ],
+        "properties": {
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null or blank removes the credit."
+          },
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null removes the avatar."
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null or blank removes the name."
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackImageInput"
+            },
+            "description": "Images to add, or to change under the shortcode they have."
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact keys to remove. One the pack does not have is ignored."
+          },
+          "rename": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RenamePackImageRequest"
+            }
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Let `images` and `rename` take a shortcode that names another image.\nWithout it that is a `409` listing the shortcodes."
+          },
+          "state_key": {
+            "type": "string",
+            "description": "The pack to change. An empty string is a valid key."
+          },
+          "usage": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ImagePackUsage"
+            },
+            "description": "Also removes the usage that legacy packs keep on each image."
+          }
+        }
+      },
       "EditPreviewRequest": {
         "oneOf": [
           {
@@ -20446,6 +21581,25 @@
           }
         ],
         "description": "Flattened enable-backup 200 body: `AccountDto` plus what this request did."
+      },
+      "EnableImagePackRequest": {
+        "type": "object",
+        "required": [
+          "room_id",
+          "state_key",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "room_id": {
+            "type": "string"
+          },
+          "state_key": {
+            "type": "string"
+          }
+        }
       },
       "EncryptionDefaultsChangeRequest": {
         "type": "object",
@@ -21233,6 +22387,130 @@
           "verification_violation"
         ]
       },
+      "ImagePackConflictResponse": {
+        "type": "object",
+        "description": "The `409` body of an image-pack edit (ADR 0156 section 5): the error\nenvelope, plus the shortcodes it is about.\n\nCodes: `image_pack_shortcode_taken` (they name other images; send `replace`\nto take them) and `image_pack_shortcode_missing` (they were to be renamed,\nand the pack no longer has them; read it again).",
+        "required": [
+          "error",
+          "shortcodes"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody",
+            "description": "The error detail."
+          },
+          "shortcodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ImagePackDto": {
+        "type": "object",
+        "description": "An image pack, as a settings page lists it or an editor opens it.",
+        "required": [
+          "event_type",
+          "usage",
+          "image_count",
+          "unusable_shortcodes",
+          "own",
+          "enabled",
+          "can_edit",
+          "partial"
+        ],
+        "properties": {
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Untrusted text crediting the pack's creator or source."
+          },
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "can_edit": {
+            "type": "boolean",
+            "description": "The account's power level lets it change the pack. False while the\naccount is not connected. The homeserver has the last word."
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "The user has enabled it in every room. False for the personal pack,\nwhich is offered everywhere without being in the enabled list."
+          },
+          "event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null for the personal pack, and for a pack just written when the\nhomeserver gave no ID for it."
+          },
+          "event_type": {
+            "type": "string",
+            "description": "The type it is stored as, stable or legacy."
+          },
+          "image_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "images": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CustomEmojiDto"
+            },
+            "description": "Only when one pack was asked for or written, and null otherwise. Each\n`shortcode` is the image's exact key in the pack, which an edit names it\nby; one from another client may have outer whitespace that\n`…/emoji-packs` trims."
+          },
+          "own": {
+            "type": "boolean",
+            "description": "It is in a pack room this account created, so it is one of the user's own\npacks, whether or not they have shared the room since."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Some of the content is malformed or over a limit, and was left out."
+          },
+          "room_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The room that holds the pack. Null for the account's legacy personal\npack, which can be read and not changed."
+          },
+          "state_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null for the personal pack. An empty string is a valid key."
+          },
+          "unusable_shortcodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys of entries that Axon cannot show, which an edit can remove. Empty\nwhen `images` is null."
+          },
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImagePackUsage"
+            },
+            "description": "What the pack is for. A legacy pack's images can each say otherwise."
+          }
+        }
+      },
       "ImagePackSource": {
         "type": "string",
         "description": "Why a pack is offered in the addressed room. Declared in the order packs\nare offered in; a pack that qualifies more than once has the first.",
@@ -21249,6 +22527,34 @@
           "emoticon",
           "sticker"
         ]
+      },
+      "ImagePacksDto": {
+        "type": "object",
+        "required": [
+          "packs",
+          "unavailable",
+          "partial"
+        ],
+        "properties": {
+          "packs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImagePackDto"
+            },
+            "description": "The legacy personal pack first, then by room ID and state key."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "There are more packs or enabled entries than are listed."
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnavailableImagePackDto"
+            },
+            "description": "Enabled packs that are not in `packs`. They can still be disabled."
+          }
+        }
       },
       "ImportTokenRequest": {
         "type": "object",
@@ -22638,6 +23944,41 @@
           }
         }
       },
+      "PackImageInput": {
+        "type": "object",
+        "description": "An image to put in a pack.",
+        "required": [
+          "shortcode",
+          "url"
+        ],
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain-text description, at most 1,024 bytes. Omitted, an image that this\none replaces keeps its description."
+          },
+          "info": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StickerInfoDto"
+              }
+            ]
+          },
+          "shortcode": {
+            "type": "string",
+            "description": "1 to 100 ASCII letters, digits, hyphens or underscores."
+          },
+          "url": {
+            "type": "string",
+            "description": "An `mxc://` URI, such as `POST …/image-packs/images` returns."
+          }
+        }
+      },
       "PageMember": {
         "type": "object",
         "required": [
@@ -23476,6 +24817,22 @@
           "running"
         ]
       },
+      "RenamePackImageRequest": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The image's exact key in the pack now."
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
       "RequeueHistoryVerifyRequest": {
         "type": "object",
         "description": "Body of `POST /v1/management/accounts/{account_id}/history-verify`.",
@@ -23768,6 +25125,31 @@
           },
           "user_id": {
             "type": "string"
+          }
+        }
+      },
+      "RoomImagePacksDto": {
+        "type": "object",
+        "required": [
+          "packs",
+          "can_add",
+          "partial"
+        ],
+        "properties": {
+          "can_add": {
+            "type": "boolean",
+            "description": "The account's power level lets it add a pack to this room. False while\nthe account is not connected."
+          },
+          "packs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImagePackDto"
+            },
+            "description": "By state key. Only the addressed pack when `state_key` was given."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "The room has more packs than are listed."
           }
         }
       },
@@ -25567,6 +26949,56 @@
           "typing": {
             "type": "boolean",
             "description": "Whether the account is now typing in this room. Setting `false` clears\nan active typing indicator early instead of waiting for it to expire."
+          }
+        }
+      },
+      "UnavailableImagePackDto": {
+        "type": "object",
+        "description": "A pack the user has enabled that cannot be offered now.",
+        "required": [
+          "room_id",
+          "state_key",
+          "joined"
+        ],
+        "properties": {
+          "joined": {
+            "type": "boolean",
+            "description": "The account is in the room, so the pack was deleted from it or has not\nsynced yet. Otherwise the account left the room, or was never in it."
+          },
+          "room_id": {
+            "type": "string"
+          },
+          "state_key": {
+            "type": "string"
+          }
+        }
+      },
+      "UploadPackImageRequest": {
+        "type": "object",
+        "required": [
+          "upload_id"
+        ],
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A staged upload of the account. It is used up when this succeeds, and\ncan be tried again when it fails."
+          }
+        }
+      },
+      "UploadedPackImageDto": {
+        "type": "object",
+        "description": "An uploaded pack image, as `POST` and `PATCH` take it.",
+        "required": [
+          "url",
+          "info"
+        ],
+        "properties": {
+          "info": {
+            "$ref": "#/components/schemas/StickerInfoDto"
+          },
+          "url": {
+            "type": "string"
           }
         }
       },
