@@ -288,6 +288,9 @@ impl App {
             if kind == PopupKind::SpaceChildren {
                 self.cancel_space_children();
             }
+            if kind == PopupKind::ImagePacks {
+                self.close_image_packs();
+            }
             if kind == PopupKind::MediaPreview {
                 self.mode = Mode::MessageList;
                 // Signal draw() to clear the former popup area.  Sixel/iTerm2
@@ -312,6 +315,8 @@ impl App {
             self.handle_unread_threads_popup_key(key).await;
         } else if kind == PopupKind::Invites {
             self.handle_invites_popup_key(key);
+        } else if kind == PopupKind::ImagePacks {
+            self.handle_image_packs_key(key);
         } else if kind == PopupKind::DevicePicker {
             self.handle_device_picker_popup_key(key);
         } else if kind == PopupKind::RoomIdentity {

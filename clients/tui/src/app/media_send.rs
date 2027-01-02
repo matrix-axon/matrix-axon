@@ -523,6 +523,7 @@ mod tests {
             media_upload_kinds: kinds.map(|kinds| kinds.iter().map(|k| (*k).to_owned()).collect()),
             send_media_thumbnails: thumbnails,
             polls: false,
+            image_pack_management: false,
         }
     }
 

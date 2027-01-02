@@ -65,6 +65,8 @@ pub(crate) enum BootstrapOutcome {
         result: Result<(), ApiError>,
     },
     Keyword(super::keywords::KeywordOutcome),
+    /// A `/packs` read or switch finished.
+    ImagePacks(super::image_packs::ImagePacksOutcome),
     /// Also delivers post-startup refreshes; see the module docs.
     Rooms(Result<RoomListSnapshot, ApiError>),
     DeviceState {
@@ -244,6 +246,7 @@ impl App {
     pub(crate) fn refresh_lists(&mut self) {
         self.refresh_room_info(std::time::Instant::now());
         self.refresh_space_children(std::time::Instant::now());
+        self.refresh_image_packs();
         self.request_account_refresh();
         self.refresh_spaces();
         self.request_rooms_refresh();
@@ -362,6 +365,7 @@ impl App {
                 self.apply_room_identity_action(room, result);
             }
             BootstrapOutcome::Keyword(outcome) => self.apply_keyword_outcome(outcome),
+            BootstrapOutcome::ImagePacks(outcome) => self.apply_image_packs_outcome(outcome),
             BootstrapOutcome::Rooms(result) => {
                 // Keep this read marked in flight while applying it so overflow
                 // recovery queues behind it without replacing its selection flag.

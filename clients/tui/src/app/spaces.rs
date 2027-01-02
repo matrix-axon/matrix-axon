@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::AbortHandle;
 
+use super::image_packs::is_pack_room;
 use super::{App, BootstrapStage, RoomFilter, RoomKey, Status};
 use crate::api::{
     hierarchy_limit_message, ApiError, EventDto, HierarchyLimit, HierarchyReadError, MemberDto,
@@ -514,6 +515,7 @@ impl App {
 
     /// Eligible targets include collapsed children. Numbered targets and next/
     /// previous room navigation instead use the projected visible leaf rows.
+    /// A room that only holds image packs is eligible only while it is open.
     pub(crate) fn eligible_room_indices(&self, account: Option<uuid::Uuid>) -> Vec<usize> {
         self.rooms
             .rooms
@@ -521,7 +523,9 @@ impl App {
             .enumerate()
             .filter(|(_, r)| account.is_none_or(|a| a == r.account_id))
             .filter(|(_, r)| r.room_type.as_deref() != Some("m.space"))
-            .filter(|(i, r)| self.rooms.selected == Some(*i) || self.room_passes_filter(r))
+            .filter(|(i, r)| {
+                self.rooms.selected == Some(*i) || (!is_pack_room(r) && self.room_passes_filter(r))
+            })
             .map(|(i, _)| i)
             .collect()
     }
@@ -553,8 +557,9 @@ impl App {
         // Emptiness uses joined, owned leaves before filtering or collapse.
         // A filter hiding every match must not change membership knowledge.
         let mut joined_counts: HashMap<usize, usize> = HashMap::new();
-        for room in &self.rooms.rooms {
-            if room.room_type.as_deref() != Some("m.space") {
+        for (index, room) in self.rooms.rooms.iter().enumerate() {
+            let hidden = is_pack_room(room) && self.rooms.selected != Some(index);
+            if room.room_type.as_deref() != Some("m.space") && !hidden {
                 if let Some(parent) = owner.get(&(room.account_id, room.room_id.as_str())) {
                     *joined_counts.entry(*parent).or_default() += 1;
                 }

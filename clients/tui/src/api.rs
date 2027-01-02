@@ -67,6 +67,9 @@ pub(crate) const SEND_MEDIA_TIMEOUT: Duration = Duration::from_secs(
 /// `/metadata` carries eight snapshots the server caps at 128 KiB each
 /// (docs/room-metadata.md), so the whole response gets headroom above that.
 const ROOM_METADATA_LIMIT: usize = 2 * 1024 * 1024;
+/// `/image-packs` lists at most 1,000 packs, each with a name and a credit but
+/// no images, and 256 that are unavailable.
+const IMAGE_PACKS_LIMIT: usize = 8 * 1024 * 1024;
 /// `/info` can carry one identity warning per room member.
 const ROOM_INFO_LIMIT: usize = 2 * 1024 * 1024;
 /// `/upgrade` carries only a pair of optional room IDs.
@@ -1050,6 +1053,38 @@ impl AxonClient {
             ))
             .json(change);
         self.send(message_mutation(request)).await
+    }
+
+    /// The account's image packs (`GET …/image-packs`), read from Axon's store.
+    pub async fn image_packs(&self, account_id: Uuid) -> Result<ImagePacksDto, ApiError> {
+        let request = self.http.get(format!(
+            "{}/v1/accounts/{account_id}/image-packs",
+            self.base_url
+        ));
+        self.send_bounded(read_request(request), IMAGE_PACKS_LIMIT)
+            .await
+    }
+
+    /// Offer a pack in every room, or stop (`PUT …/image-packs/enabled`).
+    pub async fn set_image_pack_enabled(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+        enabled: bool,
+    ) -> Result<(), ApiError> {
+        let request = self
+            .http
+            .put(format!(
+                "{}/v1/accounts/{account_id}/image-packs/enabled",
+                self.base_url
+            ))
+            .json(&serde_json::json!({
+                "room_id": room_id,
+                "state_key": state_key,
+                "enabled": enabled,
+            }));
+        self.send_no_body(message_mutation(request)).await
     }
 
     /// Add or update a room tag (`PUT …/rooms/{room_id}/tags/{tag}`).
@@ -2071,6 +2106,10 @@ pub enum RoomDetailSource {
     SpaceHierarchy,
     /// A room-summary job changed this unjoined room's discovery row.
     Discovery,
+    /// A pack in one of the account's rooms changed (ADR 0156 section 4).
+    ImagePacks,
+    /// The account joined or left a room, or a space link changed.
+    SpaceGraph,
     #[serde(other)]
     Unrecognized,
 }
@@ -2332,6 +2371,56 @@ pub struct CapabilitiesDto {
     /// Whether the server has the poll endpoints (ADR 0155 section 7).
     #[serde(default)]
     pub polls: bool,
+    /// Whether the server lists and enables image packs (ADR 0156 section 5).
+    #[serde(default)]
+    pub image_pack_management: bool,
+}
+
+/// `GET …/image-packs`: every pack an account can use, without the images.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ImagePacksDto {
+    pub packs: Vec<ImagePackDto>,
+    /// Enabled packs that are not in `packs`. They can still be disabled.
+    #[serde(default)]
+    pub unavailable: Vec<UnavailableImagePackDto>,
+    /// There are more packs than are listed.
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// One listed pack, as far as the TUI reads it.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ImagePackDto {
+    /// `None` for the account's legacy personal pack, which has no switch.
+    #[serde(default)]
+    pub room_id: Option<String>,
+    /// `None` for the personal pack. An empty string is a valid key.
+    #[serde(default)]
+    pub state_key: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// `emoticon`, `sticker` or both.
+    #[serde(default)]
+    pub usage: Vec<String>,
+    pub image_count: u64,
+    /// In a pack room this account created.
+    #[serde(default)]
+    pub own: bool,
+    /// Offered in every room.
+    pub enabled: bool,
+    /// Some of the content could not be read.
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// A pack the user enabled that cannot be offered now.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct UnavailableImagePackDto {
+    pub room_id: String,
+    pub state_key: String,
+    /// The account is in the room, so the pack was deleted or has not synced.
+    #[serde(default)]
+    pub joined: bool,
 }
 
 /// `GET …/rooms/{room_id}/power_levels`, as far as the TUI reads it.

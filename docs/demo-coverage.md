@@ -173,7 +173,8 @@ shows it.
   Durable `m.favourite` reorder and the instance `space_order` rail are not shown in a scene.
 - **Image pack rooms.**
   The corpus has no room that only holds image packs, so the recordings do not show that Axon leaves one out of the room list.
-  `stores/rooms.test.ts`, `RoomList.test.tsx` and `RoomPage.messaging.test.tsx` cover the web client.
+  `stores/rooms.test.ts`, `RoomList.test.tsx` and `RoomPage.messaging.test.tsx` cover the web client, and `app/tests/image_packs.rs` the TUI.
+- **TUI pack switches.** No scene runs `/packs`, since the corpus has no packs; `app/tests/image_packs.rs` covers its list, switches and failures.
 - **Low priority and room notification modes.**
   No scene marks a room low priority, so the room list's low-priority separator is not recorded.
   Room Information's **Room list** and **Notifications** sections, and `/lowpriority`, `/direct`, `/notify`, `/mute`, and `/unmute`, are not shown either.

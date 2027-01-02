@@ -748,6 +748,14 @@ fn prepare_popup(app: &mut App, screen: Rect) {
             }
             (fit_popup_title(&title, width), lines)
         }
+        PopupKind::ImagePacks => {
+            let width = usize::from(area.width.saturating_sub(2));
+            let (title, lines, focus) = app.image_packs_view(width, page_size);
+            if let Some(focus) = focus {
+                app.reveal_popup_range(&focus, page_size);
+            }
+            (fit_popup_title(&title, width), lines)
+        }
         PopupKind::MediaPreview => unreachable!("media preview returned above"),
         PopupKind::SpaceChildren => {
             let width = usize::from(area.width.saturating_sub(2));

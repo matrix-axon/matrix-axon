@@ -7,6 +7,7 @@
 
 mod commands;
 mod completion;
+mod image_packs;
 mod input;
 mod invites;
 mod keywords;

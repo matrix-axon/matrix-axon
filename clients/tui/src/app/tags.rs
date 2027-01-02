@@ -11,6 +11,7 @@ use crate::api::{
 };
 use crate::config::TuiConfig;
 
+use super::image_packs::is_pack_room;
 use super::{App, RoomKey, RoomTargetResolution, Status};
 
 /// How far the local-pin → `m.favourite` migration has got this session.
@@ -87,7 +88,8 @@ impl App {
     /// Unpin the target room. No-op (with a status message) if it is not a
     /// favourite and not a not-yet-migrated local pin.
     pub(crate) fn unpin_room(&mut self, target: Option<&str>) {
-        let Some(index) = self.resolve_pin_room_index(target) else {
+        let hidden = target.and_then(|target| self.hidden_favourite(target));
+        let Some(index) = hidden.or_else(|| self.resolve_pin_room_index(target)) else {
             return;
         };
         if self.tag_write_busy {
@@ -125,6 +127,25 @@ impl App {
             Some(key),
             drop_local_on_success,
         );
+    }
+
+    /// A pinned pack room that `target` names, when no listed room has that
+    /// name. It may have been pinned before Axon hid such rooms, or in another
+    /// client, and it has no row to unpin it from.
+    fn hidden_favourite(&self, target: &str) -> Option<usize> {
+        if self.resolve_room_target(target) != RoomTargetResolution::Missing {
+            return None;
+        }
+        let target = target.trim();
+        let account = self.active_account_filter();
+        self.rooms.rooms.iter().position(|room| {
+            is_pack_room(room)
+                && account.is_none_or(|account| account == room.account_id)
+                && self.is_room_pinned(room)
+                && (room.room_id == target
+                    || room.canonical_alias.as_deref() == Some(target)
+                    || room.title().to_lowercase() == target.to_lowercase())
+        })
     }
 
     /// Resolve the room a `/pin`/`/unpin` request targets: the explicit argument

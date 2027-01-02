@@ -59,6 +59,8 @@ pub enum Command {
     Reply,
     Thread,
     UnreadThreads,
+    /// `/packs` — the account's image packs, and their switches (ADR 0156).
+    ImagePacks,
     /// Open the pending-invite inbox (`/pending`).
     Invites,
     /// Start an outgoing SAS verification. The argument is either a device ID
@@ -173,6 +175,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::supported("/sort", true),
     SlashCommand::supported("/account", true),
     SlashCommand::supported("/keyword", true),
+    SlashCommand::supported("/packs", false),
     SlashCommand::supported("/status", false),
     SlashCommand::supported("/event", true),
     SlashCommand::supported("/whoami", false),
@@ -221,12 +224,12 @@ pub(crate) const HELP_COMMAND_GROUPS: &[(usize, &str)] = &[
     (0, "Messaging"),
     (9, "Navigation"),
     (16, "Account management"),
-    (22, "Information"),
-    (28, "Message actions"),
-    (34, "Room actions"),
-    (41, "Verification"),
-    (43, "System"),
-    (49, "Pending"),
+    (23, "Information"),
+    (29, "Message actions"),
+    (35, "Room actions"),
+    (42, "Verification"),
+    (44, "System"),
+    (50, "Pending"),
 ];
 
 pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
@@ -342,6 +345,11 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/keyword [add|remove <keyword>]",
         insert_text: "/keyword ",
         description: "list, add, or remove words that notify in every room that is not muted",
+    },
+    HelpCommand {
+        label: "/packs",
+        insert_text: "/packs",
+        description: "list emoji and sticker packs, and switch them on or off in every room",
     },
     // ── Information ──────────────────────────────────────────────────────────
     HelpCommand {
@@ -590,6 +598,8 @@ pub fn parse(input: &str) -> Command {
         "reply" => Command::Reply,
         "thread" => Command::Thread,
         "unreadthreads" | "ut" => Command::UnreadThreads,
+        "packs" if arg.trim().is_empty() => Command::ImagePacks,
+        "packs" => Command::Invalid("/packs takes no arguments".to_owned()),
         "pending" if arg.trim().is_empty() => Command::Invites,
         "pending" => Command::Invalid("/pending takes no arguments".to_owned()),
         "verify" => {

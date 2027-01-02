@@ -48,6 +48,17 @@
   Another command in flight holds nothing, and a `/keyword` request does not count as mid-command for anything else.
   A failed change goes back to the composer when the composer is empty and Enter would still use the same account.
   Name the account in every result, failures included.
+- Rooms that only hold image packs (`image_packs::is_pack_room`, ADR 0156) stay out of `eligible_room_indices`, space groups, and unread threads, except that the open room is listed until the user leaves it.
+  `rooms.rooms` keeps them, so a link, a search result, or a title lookup still finds one.
+  Nothing selects one unasked: anything that picks a room for the user goes through `eligible_room_indices`.
+- `/packs` lists one account's packs and switches them on or off in every room (ADR 0156, `app/image_packs.rs`).
+  It takes its account the way `/join` does, and asks for the list only when the server reports `image_pack_management`.
+  The open list is read again on `room_details.changed` naming `image_packs` or `space_graph`, on `account_data.changed` for the three pack types, on reconnect, after each batch of switches, and on `r`.
+  Closing the popup drops the list.
+  Switches are sent one at a time and shown at once; a read that began before one was saved never replaces the list.
+  A switch still waiting to be sent is taken back by switching again.
+  A failure goes back to what the server lists and says why, on the entry line when the popup has closed.
+  Never show a state key.
 - `/whereami` paints the room summary immediately, then fills in Axon's cached `/metadata`, `/homeserver_details`, `/info` member counts, `/upgrade`, and `/members/page` reads off the event loop (ADR 0114, `app/room_info.rs`).
   Keep the wording honest: an unknown snapshot without `absence_confirmed_at` is never rendered as unset or unencrypted, null counts are never zero, and the separate power-level settings are labeled as configured values.
   A confirmed absence overrides a stale canonical-alias summary; redacted or invalid state never acquires an absence default.
