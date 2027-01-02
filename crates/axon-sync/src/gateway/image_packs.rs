@@ -239,13 +239,13 @@ impl SdkGateway {
     ) -> Result<WrittenPack, GatewayError> {
         let content = new.edit.new_pack()?;
         let client = self.manager.get_or_connect(account_id).await?;
-        // Held until the pack is enabled, so that packs created at once do not
-        // all take the last place in the list.
-        let _own_room = match new.room_id {
-            Some(_) => None,
-            None => Some(self.image_pack_locks.own_room.lock(account_id).await),
+        let enable = new.enable || new.room_id.is_none();
+        let _enabling = if enable {
+            Some(self.image_pack_locks.enabling.lock(account_id).await)
+        } else {
+            None
         };
-        if new.enable || new.room_id.is_none() {
+        if enable {
             // Now, and not only after the pack has been written.
             let list = self.enabled_list(&client, account_id).await?;
             if !can_enable(&list, new.room_id.as_deref(), &new.state_key) {
@@ -262,7 +262,8 @@ impl SdkGateway {
                     .await?
             }
         };
-        if new.enable || new.room_id.is_none() {
+        if enable {
+            // Only another client can have filled the list since.
             self.write_enabled(&client, account_id, &written.room_id, &new.state_key, true)
                 .await?;
         }
@@ -295,7 +296,7 @@ impl SdkGateway {
 
     /// Put a pack in the account's own pack room, creating the room only once
     /// the homeserver has ruled out every room that could be it. The caller holds
-    /// the account's own-room lock.
+    /// the account's `enabling` lock.
     async fn create_own(
         &self,
         client: &Client,
@@ -467,6 +468,11 @@ impl SdkGateway {
     ) -> Result<(), GatewayError> {
         parse_target(room_id, state_key)?;
         let client = self.manager.get_or_connect(account_id).await?;
+        let _enabling = if enabled {
+            Some(self.image_pack_locks.enabling.lock(account_id).await)
+        } else {
+            None
+        };
         self.write_enabled(&client, account_id, room_id, state_key, enabled)
             .await
     }

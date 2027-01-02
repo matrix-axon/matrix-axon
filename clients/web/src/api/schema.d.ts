@@ -11339,7 +11339,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiResponse_ImagePackDto"];
                 };
             };
-            /** @description Malformed request or shortcode, or 256 packs are enabled already. Nothing was written */
+            /** @description Malformed request or shortcode, or 256 packs are enabled already. Nothing was written, unless another client took the last place meanwhile: the pack then exists and is not enabled */
             400: {
                 headers: {
                     [name: string]: unknown;

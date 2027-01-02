@@ -51,7 +51,8 @@ pub struct ImagePackListing {
 pub struct EnabledImagePack {
     pub room_id: String,
     pub state_key: String,
-    /// The account is in the room.
+    /// The account is in the room, which includes the room Axon made for its
+    /// own packs until that has synced.
     pub joined: bool,
     /// The room has the pack, as far as Axon knows.
     pub available: bool,
@@ -175,7 +176,13 @@ impl Store {
         let sql = format!(
             "WITH joined_rooms AS MATERIALIZED ({joined}) {SOURCES}{enabled} \
              SELECT room_id,state_key,valid,position, \
-               room_id IN (SELECT room_id FROM joined_rooms) AS joined, \
+               room_id IN (SELECT room_id FROM joined_rooms) OR EXISTS ( \
+                 SELECT 1 FROM own_image_pack_rooms own \
+                 WHERE own.account_id=$1 AND own.room_id=enabled_entries.room_id \
+                   AND NOT EXISTS (SELECT 1 FROM room_state me JOIN accounts ON accounts.account_id=$1 \
+                     WHERE me.account_id=$1 AND me.room_id=own.room_id \
+                       AND me.event_type='m.room.member' AND me.state_key=accounts.user_id) \
+                 ) AS joined, \
                EXISTS (SELECT 1 FROM sources WHERE sources.room_id=enabled_entries.room_id \
                  AND sources.state_key=enabled_entries.state_key AND {PRESENT}) AS available \
              FROM enabled_entries ORDER BY position"

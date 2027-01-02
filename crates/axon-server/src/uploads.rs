@@ -159,8 +159,9 @@ pub struct FilesystemStagedUploads {
     budget_rebuild: tokio::sync::Mutex<()>,
     concurrent_uploads: Arc<Semaphore>,
     recovery_reads: Arc<Semaphore>,
-    /// One pack image is held and decoded at a time, since each can take tens
-    /// of megabytes.
+    /// One pack image is read and decoded at a time, since decoding can take
+    /// tens of megabytes. The file itself stays in memory until it has been
+    /// uploaded, which this does not bound.
     pack_images: Arc<Semaphore>,
     /// `config.max_concurrent_uploads`, kept alongside the semaphore purely for
     /// logging context — `Semaphore` doesn't expose its original capacity.

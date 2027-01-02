@@ -287,3 +287,33 @@ async fn own_rooms_are_the_accounts_own_and_the_stored_one_comes_first() {
         .unwrap()
         .is_empty());
 }
+
+/// A pack can be listed before the room made for it has synced. The user has
+/// not left that room, until they have.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_new_own_room_counts_as_joined_until_sync_says_otherwise() {
+    const NEW: &str = "!new:localhost";
+    let a = Account::new().await;
+    a.data(
+        "m.image_pack.rooms",
+        json!({"rooms": {NEW: {"k": {}}, "!other:localhost": {"": {}}}}),
+    )
+    .await;
+    let joined = || async {
+        let (packs, _) = a.store.enabled_image_packs(a.id).await.unwrap();
+        assert!(packs.iter().all(|pack| !pack.available));
+        packs.iter().map(|pack| pack.joined).collect::<Vec<_>>()
+    };
+    assert_eq!(joined().await, [false, false]);
+    a.store.set_own_image_pack_room(a.id, NEW).await.unwrap();
+    assert_eq!(joined().await, [true, false]);
+    a.join(NEW).await;
+    assert_eq!(joined().await, [true, false]);
+    let left = json!({ "membership": "leave" });
+    a.state(NEW, "m.room.member", &a.me, &a.me, left).await;
+    assert_eq!(joined().await, [false, false]);
+    // Leaving also removes what Axon stored of the room, with its membership.
+    a.store.purge_room(a.id, NEW).await.unwrap();
+    assert_eq!(joined().await, [false, false]);
+}

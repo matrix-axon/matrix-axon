@@ -221,6 +221,7 @@ Nothing is written when an edit is refused:
 | `409`  | `image_pack_shortcode_missing` | `shortcodes` lists names to rename that the pack no longer has                                                |
 | `413`  | `image_pack_too_large`         | The pack would have more than 512 images, or its content would be over 60 KiB                                 |
 
+A pack that another client made larger can still be edited, as long as the edit does not add images or make it larger.
 Matrix limits an event to 64 KiB, so a pack with long names or descriptions can reach that before 512 images.
 
 Images are uploaded first, by staging each with `POST /media/uploads` and then calling `POST /image-packs/images`.
@@ -255,7 +256,9 @@ The stable write decides the result.
 Axon updates its own copy and sends `account_data.changed` after each write, so a read straight afterwards has the change.
 At most 256 packs can be enabled.
 With that many, creating a pack that would be enabled is a `400` and nothing is written.
+The one exception is another client filling the list while the pack is being created: the pack then exists without being enabled, and is listed as such.
 One that is no longer available can still be disabled; `unavailable` in `GET /image-packs` lists those.
+A pack that was just created is listed there too, with `joined: true`, until it has synced.
 
 `scripts/image-pack-test.sh` tests all of this against a real Synapse ([integration testing](integration-testing.md#image-packs-adr-0156)).
 

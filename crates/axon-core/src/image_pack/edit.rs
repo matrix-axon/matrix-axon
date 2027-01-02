@@ -214,6 +214,7 @@ impl PackEdit {
     /// rather than replacing what another client meant by it.
     pub fn apply(&self, content: &Value) -> Result<Value, PackError> {
         self.validate()?;
+        let before = content;
         let Value::Object(mut content) = content.clone() else {
             return invalid("the pack's content is not an object");
         };
@@ -233,7 +234,8 @@ impl PackEdit {
 
         let content = Value::Object(content);
         let bytes = content.to_string().len();
-        if bytes > MAX_PACK_CONTENT_BYTES {
+        // Another client can have written a larger pack, which may still shrink.
+        if bytes > MAX_PACK_CONTENT_BYTES && bytes > before.to_string().len() {
             return Err(PackError::TooLarge(format!(
                 "the pack takes {bytes} bytes and can have at most {MAX_PACK_CONTENT_BYTES}; remove images or shorten their names"
             )));
@@ -379,7 +381,13 @@ impl NewImage {
         }
         match self.info.as_ref().and_then(sticker_info) {
             Some(info) => {
-                image.insert("info".to_owned(), info);
+                // Another client's thumbnail of the same image still fits it.
+                match (image.get_mut("info"), info) {
+                    (Some(Value::Object(old)), Value::Object(new)) if same => old.extend(new),
+                    (_, info) => {
+                        image.insert("info".to_owned(), info);
+                    }
+                }
             }
             None if !same => {
                 image.remove("info");
@@ -679,6 +687,32 @@ mod tests {
         assert_eq!(again, pack());
     }
 
+    /// A client may send back the `info` it was given, which leaves out what
+    /// Axon does not know.
+    #[test]
+    fn info_sent_again_keeps_what_another_client_added() {
+        let old = json!({"images": {"cat": {
+            "url": "mxc://example.org/cat",
+            "info": {"w": 1, "h": 1, "size": 9, "thumbnail_url": "mxc://example.org/small"},
+        }}});
+        let mut edit = set(vec![NewImage {
+            body: Some("A cat".into()),
+            info: Some(json!({"w": 2, "h": 2})),
+            ..image("cat", "cat")
+        }]);
+        let edited = edit.apply(&old).unwrap();
+        assert_eq!(edited["images"]["cat"]["body"], "A cat");
+        assert_eq!(
+            edited["images"]["cat"]["info"],
+            json!({"w": 2, "h": 2, "size": 9, "thumbnail_url": "mxc://example.org/small"})
+        );
+        // None of it describes another image.
+        edit.set[0].url = "mxc://example.org/other".into();
+        edit.replace = true;
+        let edited = edit.apply(&old).unwrap();
+        assert_eq!(edited["images"]["cat"]["info"], json!({"w": 2, "h": 2}));
+    }
+
     #[test]
     fn renames_apply_together_and_reuse_what_the_edit_frees() {
         let swapped = rename(&[("cat", "wave"), ("wave", "cat")])
@@ -804,6 +838,21 @@ mod tests {
         };
         assert!(images(50).new_pack().is_ok());
         assert!(matches!(images(70).new_pack(), Err(PackError::TooLarge(_))));
+
+        // One that another client made larger can shrink a little at a time.
+        let entry = json!({"url": "mxc://example.org/x", "body": "b".repeat(1000)});
+        let larger: Map<String, Value> =
+            (0..70).map(|n| (format!("i{n}"), entry.clone())).collect();
+        let larger = json!({ "images": larger });
+        let mut shrink = PackEdit {
+            remove: vec!["i0".into()],
+            ..PackEdit::default()
+        };
+        assert!(shrink.apply(&larger).unwrap().to_string().len() > MAX_PACK_CONTENT_BYTES);
+        shrink.attribution = Some(Some("a".repeat(900)));
+        assert!(shrink.apply(&larger).is_ok());
+        shrink.remove.clear();
+        assert!(matches!(shrink.apply(&larger), Err(PackError::TooLarge(_))));
     }
 
     fn list(value: Value) -> Map<String, Value> {

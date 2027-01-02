@@ -799,3 +799,47 @@ async fn a_full_enabled_list_refuses_a_new_pack_before_it_is_written() {
     // Its retry finds it in the full list.
     assert_eq!(f.create_own(made).await.unwrap().room_id, room);
 }
+
+/// Packs in different rooms, and a switch, share the same places.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatever_enables_a_pack_waits_its_turn_for_the_last_place() {
+    let f = Fixture::new().await;
+    let packs: serde_json::Map<_, _> = (0..255).map(|n| (n.to_string(), json!({}))).collect();
+    let list = json!({ "rooms": { ROOM: packs } });
+    f.hs().put(ROOM, STABLE, "there", existing());
+    for round in 0..5 {
+        f.hs().account_data.insert(ENABLED.to_owned(), list.clone());
+        let keys = [format!("a{round}"), format!("b{round}")];
+        let [a, b] = keys.each_ref().map(|key| new_pack(Some(ROOM), key, true));
+        let (a, b, switch) = tokio::join!(
+            f.gateway.create_image_pack(f.account, &a),
+            f.gateway.create_image_pack(f.account, &b),
+            f.gateway
+                .set_image_pack_enabled(f.account, ROOM, "there", true),
+        );
+        let done = [a.is_ok(), b.is_ok(), switch.is_ok()];
+        assert_eq!(done.iter().filter(|ok| **ok).count(), 1, "{done:?}");
+        for (key, ok) in keys.iter().zip(done) {
+            assert_eq!(f.hs().pack(ROOM, STABLE, key).is_some(), ok, "{key}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_keyed_lock_lasts_only_while_it_is_used() {
+    let locks = KeyedLocks::default();
+    let held = locks.lock(0).await;
+    let waiting = tokio::spawn({
+        let locks = locks.clone();
+        async move { locks.lock(0).await }
+    });
+    tokio::task::yield_now().await;
+    for key in 1..100 {
+        drop(locks.lock(key).await);
+    }
+    assert!(locks.0.lock().unwrap().len() <= 2);
+    assert!(!waiting.is_finished(), "0 is still locked");
+    drop(held);
+    drop(waiting.await.unwrap());
+}

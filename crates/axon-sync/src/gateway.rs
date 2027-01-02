@@ -1890,16 +1890,18 @@ type DirectLocks = Arc<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>>;
 /// more than one, it takes them in this order.
 #[derive(Clone, Default)]
 struct ImagePackLocks {
-    /// By account: choosing or creating the room for its own packs.
-    own_room: KeyedLocks<Uuid>,
+    /// By account: making or enabling a pack that will take a place in its
+    /// enabled list, from checking that there is one until it is taken. This
+    /// also covers choosing or creating the room for its own packs.
+    enabling: KeyedLocks<Uuid>,
     /// By room and state key, whichever account is editing.
     pack: KeyedLocks<(String, String)>,
     /// By account: its two lists of enabled packs.
     enabled: KeyedLocks<Uuid>,
 }
 
-/// An async lock for each key, made when first asked for and kept, as
-/// [`PowerLevelLocks`] are.
+/// An async lock for each key that is in use. Keys come from requests, so they
+/// are not kept.
 #[derive(Clone)]
 struct KeyedLocks<K>(Arc<Mutex<HashMap<K, Arc<AsyncMutex<()>>>>>);
 
@@ -1911,13 +1913,13 @@ impl<K> Default for KeyedLocks<K> {
 
 impl<K: std::hash::Hash + Eq> KeyedLocks<K> {
     async fn lock(&self, key: K) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = self
-            .0
-            .lock()
-            .expect("keyed lock map poisoned")
-            .entry(key)
-            .or_default()
-            .clone();
+        let lock = {
+            let mut locks = self.0.lock().expect("keyed lock map poisoned");
+            // Whoever holds or awaits a lock has a clone of it, and clones are
+            // made only under the map's own lock.
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            locks.entry(key).or_default().clone()
+        };
         lock.lock_owned().await
     }
 }

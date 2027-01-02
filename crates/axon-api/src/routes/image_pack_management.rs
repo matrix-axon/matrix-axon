@@ -584,7 +584,7 @@ pub async fn upload_pack_image(
     request_body = CreateImagePackRequest,
     responses(
         (status = 200, description = "The pack, with its images", body = ApiResponse<ImagePackDto>),
-        (status = 400, description = "Malformed request or shortcode, or 256 packs are enabled already. Nothing was written", body = crate::response::ErrorResponse),
+        (status = 400, description = "Malformed request or shortcode, or 256 packs are enabled already. Nothing was written, unless another client took the last place meanwhile: the pack then exists and is not enabled", body = crate::response::ErrorResponse),
         (status = 403, description = "Account not active, or the room does not let it add a pack", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
         (status = 413, description = "`image_pack_too_large`: over 512 images or the event size limit. Nothing was written", body = crate::response::ErrorResponse),
