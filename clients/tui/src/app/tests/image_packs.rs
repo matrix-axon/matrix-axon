@@ -181,6 +181,9 @@ fn unpin_reaches_a_pinned_pack_room_after_any_listed_one() {
         pinned(pack_room("!same:hs", "Stickers")),
         pinned(pack_room("!packs:hs", "Packs")),
         pack_room("!loose:hs", "Loose"),
+        pinned(pack_room("!one:hs", "Sea birds")),
+        pinned(pack_room("!two:hs", "Seals")),
+        pinned(pack_room("!three:hs", "99 balloons")),
     ]);
     let favourites = |app: &App| {
         let mut ids: Vec<String> = app
@@ -193,6 +196,20 @@ fn unpin_reaches_a_pinned_pack_room_after_any_listed_one() {
         ids.sort();
         ids
     };
+    // The start of a name is enough when it is the only one, as for a listed
+    // room, but a number is a row.
+    app.unpin_room(Some("sea"));
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("room name is ambiguous: "));
+    app.unpin_room(Some("99"));
+    assert_eq!(app.status.text(false), "room not found: 99");
+    assert_eq!(favourites(&app).len(), 6);
+    for name in ["sea b", "seals", "99 b"] {
+        app.unpin_room(Some(name));
+        app.tag_write_busy = false;
+    }
     app.unpin_room(Some("packs"));
     assert_eq!(favourites(&app), ["!chat:hs", "!same:hs"]);
     app.unpin_room(Some("Stickers"));
@@ -378,6 +395,24 @@ impl Harness {
                 .expect("a request should have finished")
                 .unwrap();
         self.app.handle_bootstrap_outcome(outcome).await;
+    }
+
+    /// The next finished read and the next finished switch, whichever is first.
+    async fn read_and_write(&mut self) -> (BootstrapOutcome, BootstrapOutcome) {
+        let first = self.outcomes.recv().await.unwrap();
+        let second = self.outcomes.recv().await.unwrap();
+        let is_read = |outcome: &BootstrapOutcome| {
+            matches!(
+                outcome,
+                BootstrapOutcome::ImagePacks(image_packs::ImagePacksOutcome::Read { .. })
+            )
+        };
+        assert_ne!(is_read(&first), is_read(&second));
+        if is_read(&first) {
+            (first, second)
+        } else {
+            (second, first)
+        }
     }
 
     async fn key(&mut self, code: KeyCode) {
@@ -588,18 +623,24 @@ async fn a_failed_switch_goes_back_and_says_why() {
 }
 
 #[tokio::test]
-async fn a_switch_that_fails_after_the_popup_closed_is_said_on_the_entry_line() {
+async fn switches_that_fail_after_the_popup_closed_are_said_on_the_entry_line() {
     let list = listed(
-        vec![pack("!chat:hs", "", Some("Bears"), true)],
+        vec![
+            pack("!chat:hs", "", Some("Bears"), true),
+            pack("!chat:hs", "c", Some("Cats"), false),
+        ],
         json!([]),
         false,
     );
     let mut harness = Harness::open(vec![list]).await;
     harness.app.bootstrap = BootstrapStage::Done;
-    harness.script.lock().unwrap().writes = [403].into();
+    harness.script.lock().unwrap().writes = [403, 403].into();
+    harness.key(KeyCode::Enter).await;
+    harness.key(KeyCode::Down).await;
     harness.key(KeyCode::Enter).await;
     harness.key(KeyCode::Esc).await;
     assert_eq!(harness.app.mode, Mode::Compose);
+    harness.step().await;
     harness.step().await;
     let now = std::time::Instant::now();
 
@@ -618,6 +659,107 @@ async fn a_switch_that_fails_after_the_popup_closed_is_said_on_the_entry_line() 
         .status
         .text(false)
         .starts_with("switching off Bears failed: "));
+    // The other waits until that one could be read.
+    harness
+        .app
+        .poll_ended_sessions(now + std::time::Duration::from_secs(60));
+    assert!(harness.app.status.text(false).contains("Bears"));
+    harness
+        .app
+        .poll_ended_sessions(now + std::time::Duration::from_secs(120));
+    assert!(harness
+        .app
+        .status
+        .text(false)
+        .starts_with("switching on Cats failed: "));
+}
+
+#[tokio::test]
+async fn each_failed_switch_is_said_until_the_next_change() {
+    let list = listed(
+        vec![
+            pack("!chat:hs", "a", Some("A"), false),
+            pack("!chat:hs", "b", Some("B"), false),
+            pack("!chat:hs", "c", Some("C"), false),
+        ],
+        json!([]),
+        false,
+    );
+    let mut harness = Harness::open(vec![list]).await;
+    harness.script.lock().unwrap().writes = [403, 403, 200].into();
+    for _ in 0..3 {
+        harness.key(KeyCode::Enter).await;
+        harness.key(KeyCode::Down).await;
+    }
+    for _ in 0..4 {
+        harness.step().await;
+    }
+    // C was saved after both, which does not make them old news.
+    let screen = harness.screen();
+    assert!(screen.contains("switching on A failed: "), "{screen}");
+    assert!(screen.contains("switching on B failed: "), "{screen}");
+    harness.key(KeyCode::Enter).await;
+    assert!(!harness.screen().contains("failed"));
+}
+
+#[tokio::test]
+async fn reopening_while_switches_are_saved_does_not_show_an_older_list() {
+    let list = |a: bool| {
+        listed(
+            vec![
+                pack("!chat:hs", "a", Some("A"), a),
+                pack("!chat:hs", "b", Some("B"), false),
+            ],
+            json!([]),
+            false,
+        )
+    };
+    let mut harness = Harness::open(vec![list(false), list(false), list(true)]).await;
+    harness.key(KeyCode::Enter).await;
+    harness.key(KeyCode::Down).await;
+    harness.key(KeyCode::Enter).await;
+    harness.key(KeyCode::Esc).await;
+    harness.app.handle_command(parse("/packs")).await;
+    // A is saved before the read that began first has answered.
+    let (read, saved) = harness.read_and_write().await;
+    harness.app.handle_bootstrap_outcome(saved).await;
+    harness.app.handle_bootstrap_outcome(read).await;
+    assert!(harness.rows().is_empty());
+    assert!(harness.screen().contains("Loading packs…"));
+
+    // B is still being saved when the next list arrives.
+    let (read, saved) = harness.read_and_write().await;
+    harness.app.handle_bootstrap_outcome(read).await;
+    assert_eq!(
+        harness.rows(),
+        [
+            "> [x] A · 3 images · emoji and stickers · Chat",
+            "  [x] B · 3 images · emoji and stickers · Chat (saving…)",
+        ]
+    );
+    harness.app.handle_bootstrap_outcome(saved).await;
+}
+
+#[tokio::test]
+async fn a_read_from_before_a_reconnect_does_not_answer_for_the_server() {
+    let list = listed(
+        vec![pack("!chat:hs", "", Some("Bears"), false)],
+        json!([]),
+        false,
+    );
+    let mut harness = Harness::open(vec![list]).await;
+    harness.key(KeyCode::Char('r')).await;
+    let old_read = harness.outcomes.recv().await.unwrap();
+    harness.script.lock().unwrap().capabilities = None;
+    harness.app.handle_live_frame(LiveFrame::Connected);
+    harness.app.handle_bootstrap_outcome(old_read).await;
+    harness.step().await;
+    let screen = harness.screen().replace('\n', " ");
+    assert!(
+        screen.contains("this Axon server cannot manage them yet"),
+        "{screen}"
+    );
+    assert_eq!(harness.reads(), 2);
 }
 
 #[tokio::test]

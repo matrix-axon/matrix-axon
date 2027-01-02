@@ -220,7 +220,8 @@ Joined subspaces remain roots; recursive navigation, space creation, and cross-l
 
 Rooms that only hold image packs are left out of the room list, room switching, search by room name, and unread threads.
 One still opens from a `/join` link, a search result, or `/space`, and is listed while it is open.
-`/unpin` also finds a pinned one by name.
+A space with no other joined rooms is hidden until one of them is open.
+`/unpin` also finds a pinned one by name, or by the start of its name.
 
 ## Keyboard Shortcuts
 

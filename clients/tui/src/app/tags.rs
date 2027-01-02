@@ -57,7 +57,7 @@ impl App {
     /// Writes `m.favourite` off the event loop; the list updates immediately
     /// and reverts if the PUT fails.
     pub(crate) fn pin_room(&mut self, target: Option<&str>) {
-        let Some(index) = self.resolve_pin_room_index(target) else {
+        let Some(index) = self.resolve_pin_room_index(target, Self::resolve_room_target) else {
             return;
         };
         if self.tag_write_busy {
@@ -88,8 +88,7 @@ impl App {
     /// Unpin the target room. No-op (with a status message) if it is not a
     /// favourite and not a not-yet-migrated local pin.
     pub(crate) fn unpin_room(&mut self, target: Option<&str>) {
-        let hidden = target.and_then(|target| self.hidden_favourite(target));
-        let Some(index) = hidden.or_else(|| self.resolve_pin_room_index(target)) else {
+        let Some(index) = self.resolve_pin_room_index(target, Self::resolve_unpin_target) else {
             return;
         };
         if self.tag_write_busy {
@@ -129,31 +128,41 @@ impl App {
         );
     }
 
-    /// A pinned pack room that `target` names, when no listed room has that
-    /// name. It may have been pinned before Axon hid such rooms, or in another
+    /// What `/unpin <target>` names: a listed room, or else a pinned pack room.
+    /// That may have been pinned before Axon hid such rooms, or in another
     /// client, and it has no row to unpin it from.
-    fn hidden_favourite(&self, target: &str) -> Option<usize> {
-        if self.resolve_room_target(target) != RoomTargetResolution::Missing {
-            return None;
+    fn resolve_unpin_target(&self, target: &str) -> RoomTargetResolution {
+        let listed = self.resolve_room_target(target);
+        // A number is a row in the list.
+        if listed != RoomTargetResolution::Missing || target.trim().parse::<usize>().is_ok() {
+            return listed;
         }
-        let target = target.trim();
         let account = self.active_account_filter();
-        self.rooms.rooms.iter().position(|room| {
-            is_pack_room(room)
-                && account.is_none_or(|account| account == room.account_id)
-                && self.is_room_pinned(room)
-                && (room.room_id == target
-                    || room.canonical_alias.as_deref() == Some(target)
-                    || room.title().to_lowercase() == target.to_lowercase())
-        })
+        let hidden: Vec<usize> = self
+            .rooms
+            .rooms
+            .iter()
+            .enumerate()
+            .filter(|(_, room)| {
+                is_pack_room(room)
+                    && account.is_none_or(|account| account == room.account_id)
+                    && self.is_room_pinned(room)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.resolve_room_name(target.trim(), &hidden)
     }
 
     /// Resolve the room a `/pin`/`/unpin` request targets: the explicit argument
     /// if given, otherwise the currently selected room. Sets a status message and
     /// returns `None` when resolution fails.
-    fn resolve_pin_room_index(&mut self, target: Option<&str>) -> Option<usize> {
+    fn resolve_pin_room_index(
+        &mut self,
+        target: Option<&str>,
+        resolve: fn(&Self, &str) -> RoomTargetResolution,
+    ) -> Option<usize> {
         match target {
-            Some(target) => match self.resolve_room_target(target) {
+            Some(target) => match resolve(self, target) {
                 RoomTargetResolution::Match(index) => Some(index),
                 RoomTargetResolution::Ambiguous(options) => {
                     self.status =

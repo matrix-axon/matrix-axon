@@ -99,7 +99,9 @@ struct PackPopup {
     /// Something changed since the last read began.
     dirty: bool,
     read_error: Option<String>,
-    write_error: Option<String>,
+    /// Every switch that failed since the last key that changes something, as
+    /// several can be waiting to be saved.
+    write_errors: Vec<String>,
     selected: Option<RowId>,
     /// Where the selection was, for when its row goes away.
     position: usize,
@@ -161,7 +163,7 @@ impl App {
             reading: None,
             dirty: true,
             read_error: None,
-            write_error: None,
+            write_errors: Vec::new(),
             selected: None,
             position: 0,
         });
@@ -238,7 +240,8 @@ impl App {
         writes_done: u64,
         result: Result<Option<ImagePacksDto>, ApiError>,
     ) {
-        // A switch saved since this read began may be missing from it.
+        // A switch saved since this read began may be missing from it, and is
+        // no longer in the queue to be shown over it.
         let stale = writes_done != self.image_packs.writes_done;
         let Some(popup) = self
             .image_packs
@@ -254,10 +257,11 @@ impl App {
             Ok(Some(list)) => {
                 popup.supported = true;
                 popup.unsupported = false;
-                if !stale || popup.list.is_none() {
+                if stale {
+                    popup.dirty = true;
+                } else {
                     popup.list = Some(list);
                 }
-                popup.dirty |= stale;
             }
             Ok(None) => {
                 popup.unsupported = true;
@@ -313,15 +317,15 @@ impl App {
             .filter(|popup| popup.account_id == write.account_id);
         match (popup, failure) {
             (Some(popup), failure) => {
-                if failure.is_some() {
-                    popup.write_error = failure;
+                if let Some(failure) = failure {
+                    popup.write_errors.push(failure);
                 } else if let Some(list) = popup.list.as_mut() {
                     set_listed(list, &write.key, write.enabled);
                 }
                 popup.dirty = true;
             }
             // Said once no command owns the entry line.
-            (None, Some(failure)) => self.held_notice = Some(failure),
+            (None, Some(failure)) => self.held_notices.push_back(failure),
             (None, None) => {}
         }
         self.start_image_pack_read();
@@ -365,6 +369,8 @@ impl App {
     pub(crate) fn note_image_packs_reconnect(&mut self) {
         if let Some(popup) = self.open_image_pack_popup() {
             popup.supported = false;
+            // A read from before would answer for the old connection.
+            popup.reading = None;
             popup.dirty = true;
             self.start_image_pack_read();
         }
@@ -372,7 +378,7 @@ impl App {
 
     pub(crate) fn refresh_image_packs(&mut self) {
         if let Some(popup) = self.open_image_pack_popup() {
-            popup.write_error = None;
+            popup.write_errors.clear();
             popup.dirty = true;
             self.start_image_pack_read();
         }
@@ -415,9 +421,11 @@ impl App {
         let Some(popup) = self.image_packs.popup.as_mut() else {
             return;
         };
-        popup.write_error = None;
+        popup.write_errors.clear();
         let RowId::Pack(key) = row.id else {
-            popup.write_error = Some(format!("{} is always on", row.title));
+            popup
+                .write_errors
+                .push(format!("{} is always on", row.title));
             return;
         };
         let account_id = popup.account_id;
@@ -618,7 +626,7 @@ impl App {
                 hint,
             )],
         );
-        if let Some(error) = &popup.write_error {
+        for error in &popup.write_errors {
             push(&mut lines, plain(error.clone()));
         }
         if let Some(error) = &popup.read_error {

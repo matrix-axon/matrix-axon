@@ -1259,10 +1259,10 @@ pub(crate) struct App {
     ended_sessions_after_command: bool,
     /// When the command's result has been shown for long enough.
     announce_ended_sessions_at: Option<Instant>,
-    /// What a room that is gone from the list took with it, or a `/packs`
-    /// switch that failed after the popup closed, until no command owns the
-    /// status line.
-    held_notice: Option<String>,
+    /// What a room that is gone from the list took with it, and `/packs`
+    /// switches that failed after the popup closed, until no command owns the
+    /// status line. Shown one after another, oldest first.
+    held_notices: VecDeque<String>,
     /// Until when the status line keeps a notice that a room is gone from the
     /// list, or that a timeline could not be loaded.
     notice_until: Option<Instant>,
@@ -1588,7 +1588,7 @@ impl App {
             unannounced_ended_sessions: HashSet::new(),
             ended_sessions_after_command: false,
             announce_ended_sessions_at: None,
-            held_notice: None,
+            held_notices: VecDeque::new(),
             notice_until: None,
             unopened_room: None,
             unattended_room: None,
@@ -1956,10 +1956,10 @@ impl App {
 
     /// Announce ended sessions once nothing is about to write over it: startup
     /// and room reads report on the status line when they finish. A command or
-    /// a pending join owns the line, and its result stays for a moment. A held
-    /// notice about a lost room goes first. Called from the main-loop tick.
+    /// a pending join owns the line, and its result stays for a moment. Held
+    /// notices go first. Called from the main-loop tick.
     pub(crate) fn poll_ended_sessions(&mut self, now: Instant) {
-        if self.unannounced_ended_sessions.is_empty() && self.held_notice.is_none() {
+        if self.unannounced_ended_sessions.is_empty() && self.held_notices.is_empty() {
             self.ended_sessions_after_command = false;
             self.announce_ended_sessions_at = None;
             return;
@@ -1984,7 +1984,7 @@ impl App {
                 return;
             }
         }
-        if let Some(notice) = self.held_notice.take() {
+        if let Some(notice) = self.held_notices.pop_front() {
             self.ended_sessions_after_command = false;
             self.announce_ended_sessions_at = None;
             self.show_notice(notice, now);

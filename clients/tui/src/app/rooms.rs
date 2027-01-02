@@ -248,7 +248,7 @@ impl App {
         if let Some(notice) = notice {
             if self.prompt_owns_entry_line() {
                 // The status line tells the user what to answer or type.
-                self.held_notice = Some(notice.to_owned());
+                self.held_notices.push_back(notice.to_owned());
             } else {
                 self.show_notice(notice.to_owned(), std::time::Instant::now());
             }

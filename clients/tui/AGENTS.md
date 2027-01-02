@@ -58,6 +58,7 @@
   Switches are sent one at a time and shown at once; a read that began before one was saved never replaces the list.
   A switch still waiting to be sent is taken back by switching again.
   A failure goes back to what the server lists and says why, on the entry line when the popup has closed.
+  Several can fail before anyone looks, so each is kept: in the popup until the next switch or `r`, and on the entry line one after another (`held_notices`).
   Never show a state key.
 - `/whereami` paints the room summary immediately, then fills in Axon's cached `/metadata`, `/homeserver_details`, `/info` member counts, `/upgrade`, and `/members/page` reads off the event loop (ADR 0114, `app/room_info.rs`).
   Keep the wording honest: an unknown snapshot without `absence_confirmed_at` is never rendered as unset or unencrypted, null counts are never zero, and the separate power-level settings are labeled as configured values.
