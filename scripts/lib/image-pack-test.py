@@ -303,6 +303,16 @@ class Scenarios:
         )
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             same(response.read(), bytes_, "the image another user downloads, unencrypted")
+        for length in (41, len(bytes_) - 4):
+            staged = self.alice.ok(
+                "POST",
+                f"/media/uploads{query}",
+                raw=bytes_[:length],
+                kind="application/octet-stream",
+            )
+            body = {"upload_id": staged["upload_id"]}
+            status, answer = self.alice.call("POST", "/image-packs/images", body)
+            same(status, 400, f"the first {length} bytes of an image: {answer}")
 
     def concurrent_edits(self):
         key = new_key()
@@ -441,6 +451,42 @@ class Scenarios:
         for axon in (self.alice, self.bob):
             until("the deletion has synced", lambda a=axon: not a.listed(self.room, key))
 
+    def delete_both_forms(self):
+        """Bob may change stable packs here, and not legacy ones."""
+        key = new_key()
+        pack = {"images": {"old": {"url": "mxc://localhost/old"}}}
+        for kind in (STABLE, LEGACY):
+            self.a.put_state(self.room, kind, key, pack)
+        levels = self.a.state(self.room, "m.room.power_levels")
+        limited = {**levels, "events": {**levels.get("events", {}), LEGACY: 100}}
+        self.a.put_state(self.room, "m.room.power_levels", "", limited)
+        path = f"/rooms/{quote(self.room)}/image-packs?state_key={key}"
+        status, answer = self.bob.call("DELETE", path)
+        same(status, 403, f"deleting only one of two forms: {answer}")
+        for kind in (STABLE, LEGACY):
+            same(self.a.state(self.room, kind, key), pack, f"{kind} after the refusal")
+        self.alice.ok("DELETE", path)
+        for kind in (STABLE, LEGACY):
+            same(self.a.state(self.room, kind, key), {}, f"{kind} after the deletion")
+        self.a.put_state(self.room, "m.room.power_levels", "", levels)
+
+    def enabled_limit(self):
+        """A full list refuses a new pack before it is written."""
+        path = f"/user/{quote(self.a.user)}/account_data/{ENABLED}"
+        before = self.a.data(ENABLED)
+        full = {"rooms": {"!gone:localhost": {str(n): {} for n in range(256)}}}
+        self.a.ok("PUT", path, full)
+        rooms, key = self.a.own_rooms(), new_key()
+        body = {"state_key": key, "images": [image("wave")]}
+        for request in (body, {**body, "room_id": self.room, "enabled": True}):
+            status, answer = self.alice.call("POST", "/image-packs", request)
+            same(status, 400, f"a pack past the limit: {answer}")
+        same(self.a.own_rooms(), rooms, "pack rooms after the refusal")
+        for room in (self.own, self.room):
+            same(self.a.state(room, STABLE, key), None, "a refused pack")
+        self.a.ok("PUT", path, before)
+        self.alice.create(key)
+
     def interrupted_create(self, state):
         """Leaves the create waiting between its two writes, for the caller to
         stop axon."""
@@ -477,7 +523,7 @@ def main():
         names = (
             "shared_room upload concurrent_edits legacy_pack retried_create "
             "read_after_enabling image_limit own_packs shared_own_room "
-            "lost_create_response departed_own_room delete"
+            "lost_create_response departed_own_room delete delete_both_forms enabled_limit"
         ).split()
         steps = [(name, getattr(test, name)) for name in names]
         steps.append(("interrupted_create", lambda: test.interrupted_create(state)))

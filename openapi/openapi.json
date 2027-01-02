@@ -2360,7 +2360,7 @@
             }
           },
           "400": {
-            "description": "Malformed request or shortcode",
+            "description": "Malformed request or shortcode, or 256 packs are enabled already. Nothing was written",
             "content": {
               "application/json": {
                 "schema": {
@@ -2578,7 +2578,7 @@
           "image-packs"
         ],
         "summary": "Upload an image for a pack",
-        "description": "Upload a staged image to the homeserver, for a pack to be saved later. A\nPNG, JPEG, GIF or WebP, recognized by its bytes and not by its declared type,\nof at most 10 MiB and 16,384 pixels a side. Axon reads its dimensions. Pack\nimages are never encrypted, even in an encrypted room. One that is never put\nin a pack stays on the homeserver.",
+        "description": "Upload a staged image to the homeserver, for a pack to be saved later. A\nPNG, JPEG, GIF or WebP, recognized by its bytes and not by its declared type,\nof at most 10 MiB, 16,384 pixels a side and about 22 megapixels. Axon checks\nthat it is complete and reads its dimensions. Pack\nimages are never encrypted, even in an encrypted room. One that is never put\nin a pack stays on the homeserver.",
         "operationId": "upload_pack_image",
         "parameters": [
           {
@@ -6617,7 +6617,7 @@
           "image-packs"
         ],
         "summary": "Delete an image pack",
-        "description": "Stop enabling a pack for this account, then clear it for everyone. Matrix\ncannot remove a state event, so the pack is left empty, which every client\nreads as no pack. Deleting a pack that is already cleared succeeds.",
+        "description": "Stop enabling a pack for this account, then clear it for everyone. Matrix\ncannot remove a state event, so the pack is left empty, which every client\nreads as no pack. A legacy copy is cleared too, and first. When a write\nfails, the pack is still listed and can be deleted again. Deleting a pack\nthat is already cleared succeeds.",
         "operationId": "delete_image_pack",
         "parameters": [
           {

@@ -214,20 +214,23 @@ Changing a pack's `usage` also removes the usage that legacy packs keep on each 
 
 Nothing is written when an edit is refused:
 
-| Status | Code                           | Meaning                                                                                                   |
-| ------ | ------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `400`  | `bad_request`                  | A shortcode is not 1 to 100 ASCII letters, digits, `-` or `_`, or a URL, name or description is not valid |
-| `409`  | `image_pack_shortcode_taken`   | `shortcodes` lists names that already have another image; send `replace: true` to take them               |
-| `409`  | `image_pack_shortcode_missing` | `shortcodes` lists names to rename that the pack no longer has                                            |
-| `413`  | `image_pack_too_large`         | The pack would have more than 512 images, or its content would be over 60 KiB                             |
+| Status | Code                           | Meaning                                                                                                       |
+| ------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `400`  | `bad_request`                  | A shortcode is not 1 to 100 ASCII letters, digits, `-` or `_`, or a URL, name or description is not valid     |
+| `409`  | `image_pack_shortcode_taken`   | `shortcodes` lists names that already have another image, or more than one; send `replace: true` to take them |
+| `409`  | `image_pack_shortcode_missing` | `shortcodes` lists names to rename that the pack no longer has                                                |
+| `413`  | `image_pack_too_large`         | The pack would have more than 512 images, or its content would be over 60 KiB                                 |
 
 Matrix limits an event to 64 KiB, so a pack with long names or descriptions can reach that before 512 images.
 
 Images are uploaded first, by staging each with `POST /media/uploads` and then calling `POST /image-packs/images`.
 Axon accepts PNG, JPEG, GIF and WebP by their bytes, whatever type was declared, up to 10 MiB and 16,384 pixels a side, and reads the dimensions itself.
+It checks that the file is complete and decodes it, or the first frame of an animation, and refuses one that takes more than 64 MiB decoded, which is about 22 megapixels.
 They are not encrypted, because everyone who can see the pack has to be able to load them.
 
 Deleting a pack stops enabling it for this account and then writes `{}`, since Matrix cannot remove a state event.
+A pack with a legacy copy needs permission for both, and the copy is cleared first.
+If either write fails, so does the request, and the pack is still listed and can be deleted again.
 
 ### The user's own packs
 
@@ -251,6 +254,7 @@ If only the legacy list exists, the stable one starts as a copy of it.
 The stable write decides the result.
 Axon updates its own copy and sends `account_data.changed` after each write, so a read straight afterwards has the change.
 At most 256 packs can be enabled.
+With that many, creating a pack that would be enabled is a `400` and nothing is written.
 One that is no longer available can still be disabled; `unavailable` in `GET /image-packs` lists those.
 
 `scripts/image-pack-test.sh` tests all of this against a real Synapse ([integration testing](integration-testing.md#image-packs-adr-0156)).

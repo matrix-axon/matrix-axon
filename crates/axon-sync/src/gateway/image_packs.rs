@@ -11,8 +11,8 @@
 //! takes its second pack before it has synced.
 
 use axon_core::image_pack::edit::{
-    enables_too_many, with_enabled, NewPack, PackEdit, PackError, PackPermissions, PackUpload,
-    WrittenPack,
+    can_enable, enables_too_many, with_enabled, NewPack, PackEdit, PackError, PackPermissions,
+    PackUpload, WrittenPack,
 };
 use axon_core::image_pack::{
     ENABLED_PACKS_TYPES, MAX_ENABLED_PACKS, OWN_PACK_ROOM_TYPE, ROOM_PACK_TYPES,
@@ -239,6 +239,19 @@ impl SdkGateway {
     ) -> Result<WrittenPack, GatewayError> {
         let content = new.edit.new_pack()?;
         let client = self.manager.get_or_connect(account_id).await?;
+        // Held until the pack is enabled, so that packs created at once do not
+        // all take the last place in the list.
+        let _own_room = match new.room_id {
+            Some(_) => None,
+            None => Some(self.image_pack_locks.own_room.lock(account_id).await),
+        };
+        if new.enable || new.room_id.is_none() {
+            // Now, and not only after the pack has been written.
+            let list = self.enabled_list(&client, account_id).await?;
+            if !can_enable(&list, new.room_id.as_deref(), &new.state_key) {
+                return Err(too_many_enabled());
+            }
+        }
         let written = match &new.room_id {
             Some(room_id) => {
                 self.create_in_room(&client, room_id, &new.state_key, content)
@@ -281,7 +294,8 @@ impl SdkGateway {
     }
 
     /// Put a pack in the account's own pack room, creating the room only once
-    /// the homeserver has ruled out every room that could be it.
+    /// the homeserver has ruled out every room that could be it. The caller holds
+    /// the account's own-room lock.
     async fn create_own(
         &self,
         client: &Client,
@@ -289,7 +303,6 @@ impl SdkGateway {
         state_key: &str,
         content: Value,
     ) -> Result<WrittenPack, GatewayError> {
-        let _own_room = self.image_pack_locks.own_room.lock(account_id).await;
         let candidates = self
             .store
             .own_image_pack_room_candidates(account_id)
@@ -384,31 +397,19 @@ impl SdkGateway {
             Some(put_pack(&client, &parsed, event_type, state_key, &content).await?)
         };
         if event_type == STABLE && legacy.is_some_and(|legacy| legacy != content) {
-            self.copy_to_legacy(&client, account_id, &parsed, state_key, &content)
-                .await;
+            // The stable pack decides what readers of the specification see, so
+            // a failure here is only logged, and the next edit tries again.
+            if let Err(err) = put_pack(&client, &parsed, LEGACY, state_key, &content).await {
+                tracing::warn!(%account_id, %room_id, error = %err, "changed an image pack but not its legacy copy");
+            }
         }
         Ok(written(room_id, event_type, state_key, event_id, content))
     }
 
-    /// Bring a pack's legacy copy in line with the stable one, which decides
-    /// what readers of the specification see. So a failure is only logged, and
-    /// the next edit tries again.
-    async fn copy_to_legacy(
-        &self,
-        client: &Client,
-        account_id: Uuid,
-        room_id: &RoomId,
-        state_key: &str,
-        content: &Value,
-    ) {
-        if let Err(err) = put_pack(client, room_id, LEGACY, state_key, content).await {
-            tracing::warn!(%account_id, %room_id, error = %err, "changed an image pack but not its legacy copy");
-        }
-    }
-
-    /// Stop enabling a pack for this account, then clear it. In that order, so
-    /// that stopping in between leaves a pack that can be seen and deleted
-    /// again, and not an entry that names nothing.
+    /// Stop enabling a pack for this account, then clear its legacy copy, then
+    /// the pack. In that order, so that stopping anywhere in between leaves a
+    /// pack that can be seen and deleted again: a cleared stable pack would hide
+    /// the legacy one from Axon, and other clients would still show it.
     pub async fn delete_image_pack(
         &self,
         account_id: Uuid,
@@ -429,7 +430,6 @@ impl SdkGateway {
         if stable.is_none() && legacy.is_none() {
             return Err(GatewayError::ImagePackNotFound(room_id.to_owned()));
         }
-        let has_stable = stable.is_some();
         let clear_stable = stable.is_some_and(|pack| !is_cleared(&pack));
         let clear_legacy = legacy.is_some_and(|pack| !is_cleared(&pack));
         // Without this, someone who may not delete the pack would only lose
@@ -437,8 +437,7 @@ impl SdkGateway {
         if let Some(room) = client.get_room(&parsed) {
             let allowed = permissions(&room).await;
             if allowed.is_some_and(|allowed| {
-                (clear_stable && !allowed.stable)
-                    || (clear_legacy && !has_stable && !allowed.legacy)
+                (clear_stable && !allowed.stable) || (clear_legacy && !allowed.legacy)
             }) {
                 return Err(GatewayError::Forbidden(
                     "you may not change image packs in this room".to_owned(),
@@ -448,16 +447,11 @@ impl SdkGateway {
         self.write_enabled(&client, account_id, room_id, state_key, false)
             .await?;
         let cleared = json!({});
+        if clear_legacy {
+            put_pack(&client, &parsed, LEGACY, state_key, &cleared).await?;
+        }
         if clear_stable {
             put_pack(&client, &parsed, STABLE, state_key, &cleared).await?;
-        }
-        if clear_legacy {
-            if has_stable {
-                self.copy_to_legacy(&client, account_id, &parsed, state_key, &cleared)
-                    .await;
-            } else {
-                put_pack(&client, &parsed, LEGACY, state_key, &cleared).await?;
-            }
         }
         Ok(())
     }
@@ -475,6 +469,23 @@ impl SdkGateway {
         let client = self.manager.get_or_connect(account_id).await?;
         self.write_enabled(&client, account_id, room_id, state_key, enabled)
             .await
+    }
+
+    /// The list that decides what is enabled: the stable one, or the legacy one
+    /// if that is all there is.
+    async fn enabled_list(
+        &self,
+        client: &Client,
+        account_id: Uuid,
+    ) -> Result<Map<String, Value>, GatewayError> {
+        let [stable_type, legacy_type] = ENABLED_PACKS_TYPES;
+        let _enabled = self.image_pack_locks.enabled.lock(account_id).await;
+        Ok(match fetch_enabled(client, stable_type).await? {
+            Some(list) => list,
+            None => fetch_enabled(client, legacy_type)
+                .await?
+                .unwrap_or_default(),
+        })
     }
 
     /// Make the same single change to each of the account's two lists. The
@@ -507,9 +518,7 @@ impl SdkGateway {
         };
         if let Some(list) = with_enabled(&base, room_id, state_key, enabled) {
             if enabled && enables_too_many(&list) {
-                return Err(GatewayError::Invalid(format!(
-                    "at most {MAX_ENABLED_PACKS} packs can be enabled"
-                )));
+                return Err(too_many_enabled());
             }
             self.put_enabled(client, account_id, stable_type, list)
                 .await?;
@@ -616,6 +625,12 @@ impl SdkGateway {
         }
         known
     }
+}
+
+fn too_many_enabled() -> GatewayError {
+    GatewayError::Invalid(format!(
+        "at most {MAX_ENABLED_PACKS} packs can be enabled; disable one first"
+    ))
 }
 
 async fn permissions(room: &Room) -> Option<PackPermissions> {

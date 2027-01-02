@@ -516,7 +516,8 @@ pub async fn list_image_packs(
 ///
 /// Upload a staged image to the homeserver, for a pack to be saved later. A
 /// PNG, JPEG, GIF or WebP, recognized by its bytes and not by its declared type,
-/// of at most 10 MiB and 16,384 pixels a side. Axon reads its dimensions. Pack
+/// of at most 10 MiB, 16,384 pixels a side and about 22 megapixels. Axon checks
+/// that it is complete and reads its dimensions. Pack
 /// images are never encrypted, even in an encrypted room. One that is never put
 /// in a pack stays on the homeserver.
 #[utoipa::path(
@@ -583,7 +584,7 @@ pub async fn upload_pack_image(
     request_body = CreateImagePackRequest,
     responses(
         (status = 200, description = "The pack, with its images", body = ApiResponse<ImagePackDto>),
-        (status = 400, description = "Malformed request or shortcode", body = crate::response::ErrorResponse),
+        (status = 400, description = "Malformed request or shortcode, or 256 packs are enabled already. Nothing was written", body = crate::response::ErrorResponse),
         (status = 403, description = "Account not active, or the room does not let it add a pack", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
         (status = 413, description = "`image_pack_too_large`: over 512 images or the event size limit. Nothing was written", body = crate::response::ErrorResponse),
@@ -766,7 +767,9 @@ pub async fn edit_image_pack(
 ///
 /// Stop enabling a pack for this account, then clear it for everyone. Matrix
 /// cannot remove a state event, so the pack is left empty, which every client
-/// reads as no pack. Deleting a pack that is already cleared succeeds.
+/// reads as no pack. A legacy copy is cleared too, and first. When a write
+/// fails, the pack is still listed and can be deleted again. Deleting a pack
+/// that is already cleared succeeds.
 #[utoipa::path(
     delete,
     path = "/v1/accounts/{account_id}/rooms/{room_id}/image-packs",

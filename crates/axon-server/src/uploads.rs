@@ -137,58 +137,6 @@ pub(crate) fn decode_preview_image(
     })
 }
 
-/// The longest side an image may declare, which is what readers of packs accept
-/// ([`sticker_info`](axon_core::image_pack::sticker_info)).
-const MAX_PACK_IMAGE_SIDE: u32 = 16_384;
-
-/// Recognize a pack image by its bytes and read its dimensions as it is shown,
-/// turned by its EXIF orientation. Pixels are not decoded.
-fn check_pack_image(bytes: Vec<u8>) -> Result<PackUpload, StageUploadError> {
-    use image::ImageDecoder;
-    let invalid = |reason: &str| StageUploadError::Invalid(format!("pack image: {reason}"));
-    let unsupported = || invalid("must be a PNG, JPEG, GIF or WebP image");
-    let format = image::guess_format(&bytes).map_err(|_| unsupported())?;
-    let mimetype = match format {
-        image::ImageFormat::Png => "image/png",
-        image::ImageFormat::Jpeg => "image/jpeg",
-        image::ImageFormat::Gif => "image/gif",
-        image::ImageFormat::WebP => "image/webp",
-        _ => return Err(unsupported()),
-    };
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_PACK_IMAGE_SIDE);
-    limits.max_image_height = Some(MAX_PACK_IMAGE_SIDE);
-    limits.max_alloc = Some(PREVIEW_MAX_ALLOC);
-    reader.limits(limits);
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|_| invalid("is damaged, or over 16,384 pixels a side"))?;
-    let (width, height) = decoder.dimensions();
-    if [width, height]
-        .iter()
-        .any(|side| !(1..=MAX_PACK_IMAGE_SIDE).contains(side))
-    {
-        return Err(invalid("must be 1 to 16,384 pixels a side"));
-    }
-    // A broken EXIF block only costs the turn, never the image.
-    let turned = decoder
-        .orientation()
-        .is_ok_and(crate::send_thumbnail::swaps_sides);
-    drop(decoder);
-    let (width, height) = if turned {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    Ok(PackUpload {
-        bytes,
-        mimetype,
-        width,
-        height,
-    })
-}
-
 /// Filesystem-backed staged-upload implementation.
 pub struct FilesystemStagedUploads {
     store: Store,
@@ -211,6 +159,9 @@ pub struct FilesystemStagedUploads {
     budget_rebuild: tokio::sync::Mutex<()>,
     concurrent_uploads: Arc<Semaphore>,
     recovery_reads: Arc<Semaphore>,
+    /// One pack image is held and decoded at a time, since each can take tens
+    /// of megabytes.
+    pack_images: Arc<Semaphore>,
     /// `config.max_concurrent_uploads`, kept alongside the semaphore purely for
     /// logging context — `Semaphore` doesn't expose its original capacity.
     concurrent_uploads_total: usize,
@@ -404,6 +355,7 @@ impl FilesystemStagedUploads {
             ttl: Duration::from_secs(config.staged_upload_ttl_secs),
             budget: StagingBudget::new(config.staged_upload_budget()?),
             budget_rebuild: tokio::sync::Mutex::new(()),
+            pack_images: Arc::new(Semaphore::new(1)),
             concurrent_uploads: Arc::new(Semaphore::new(config.max_concurrent_uploads)),
             recovery_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_PREVIEW_RECOVERY)),
             concurrent_uploads_total: config.max_concurrent_uploads,
@@ -876,12 +828,18 @@ impl StagedUploadService for FilesystemStagedUploads {
         account_id: Uuid,
         upload_id: Uuid,
     ) -> Result<PackUpload, StageUploadError> {
-        let permit = self.preview_decoder_permit().await?;
+        let permit = tokio::time::timeout(
+            self.upload_timeout,
+            self.pack_images.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| StageUploadError::Timeout("pack image check timed out".into()))?
+        .map_err(|_| StageUploadError::Internal("pack image check closed".into()))?;
         let cap = self.upload_cap(account_id).min(MAX_PACK_IMAGE_BYTES);
         let upload = self.claim_bounded(account_id, upload_id, cap).await?;
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            check_pack_image(upload.bytes)
+            crate::pack_image::check_pack_image(upload.bytes)
         })
         .await
         .map_err(|_| StageUploadError::Internal("pack image check failed".into()))
@@ -1791,52 +1749,10 @@ mod tests {
         assert!(super::validate_preview_image(preview_upload(truncated)).is_err());
     }
 
-    fn encoded(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(width, height)
-            .write_to(&mut out, format)
-            .unwrap();
-        out.into_inner()
-    }
-
-    #[test]
-    fn a_pack_image_is_recognized_and_measured_by_its_bytes() {
-        use image::ImageFormat;
-        for (format, mimetype) in [
-            (ImageFormat::Png, "image/png"),
-            (ImageFormat::Jpeg, "image/jpeg"),
-            (ImageFormat::Gif, "image/gif"),
-            (ImageFormat::WebP, "image/webp"),
-        ] {
-            let bytes = encoded(format, 5, 3);
-            let image = super::check_pack_image(bytes.clone()).unwrap();
-            assert_eq!(
-                (image.mimetype, image.width, image.height),
-                (mimetype, 5, 3)
-            );
-            assert_eq!(image.bytes, bytes, "the file is kept as it is");
-        }
-        let widest = encoded(ImageFormat::Png, 16_384, 1);
-        assert_eq!(super::check_pack_image(widest).unwrap().width, 16_384);
-        for (what, bytes) in [
-            ("too wide", encoded(ImageFormat::Png, 16_385, 1)),
-            ("another format", b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0".to_vec()),
-            ("SVG", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()),
-            ("cut short", encoded(ImageFormat::Png, 2, 2)[..20].to_vec()),
-            ("empty", Vec::new()),
-        ] {
-            let refused = super::check_pack_image(bytes);
-            assert!(
-                matches!(refused, Err(axon_api::StageUploadError::Invalid(_))),
-                "{what}"
-            );
-        }
-    }
-
     /// A phone's portrait photo is stored on its side, and is shown upright.
     #[test]
     fn a_turned_pack_image_is_measured_as_shown() {
-        let image = super::check_pack_image(sideways_jpeg()).unwrap();
+        let image = crate::pack_image::check_pack_image(sideways_jpeg()).unwrap();
         assert_eq!((image.width, image.height), (20, 40));
     }
 

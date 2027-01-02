@@ -710,7 +710,11 @@ async fn deleting_disables_first_and_can_be_repeated() {
     delete().await.unwrap_err();
     assert_eq!(
         f.writes(),
-        ["data m.image_pack.rooms", "data im.ponies.emote_rooms"]
+        [
+            "data m.image_pack.rooms",
+            "data im.ponies.emote_rooms",
+            "state im.ponies.room_emotes"
+        ]
     );
     f.hs().fail.clear();
     delete().await.unwrap();
@@ -725,4 +729,73 @@ async fn deleting_disables_first_and_can_be_repeated() {
         .await
         .unwrap_err();
     assert!(matches!(err, GatewayError::ImagePackNotFound(_)), "{err:?}");
+}
+
+/// Other clients still show a legacy copy that stays, and a cleared stable pack
+/// would hide it here, where nobody could delete it again.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_legacy_copy_that_stays_fails_the_delete_and_keeps_the_pack() {
+    let f = Fixture::new().await;
+    f.hs().put(ROOM, STABLE, "k", existing());
+    f.hs().put(ROOM, LEGACY, "k", existing());
+    f.hs().fail.insert(
+        format!("state {LEGACY}"),
+        (StatusCode::FORBIDDEN, "M_FORBIDDEN"),
+    );
+    let delete = || f.gateway.delete_image_pack(f.account, ROOM, "k");
+    let err = delete().await.unwrap_err();
+    assert!(matches!(err, GatewayError::Forbidden(_)), "{err:?}");
+    for kind in [STABLE, LEGACY] {
+        assert_eq!(f.hs().pack(ROOM, kind, "k"), Some(existing()), "{kind}");
+    }
+    f.hs().fail.clear();
+    delete().await.unwrap();
+    for kind in [STABLE, LEGACY] {
+        assert_eq!(f.hs().pack(ROOM, kind, "k"), Some(json!({})), "{kind}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_full_enabled_list_refuses_a_new_pack_before_it_is_written() {
+    let f = Fixture::new().await;
+    let packs = |count: usize| -> Value {
+        let packs: serde_json::Map<_, _> = (0..count).map(|n| (n.to_string(), json!({}))).collect();
+        json!({ "rooms": { ROOM: packs } })
+    };
+    let fill = |kind: &str, count| {
+        f.hs().account_data.insert(kind.to_owned(), packs(count));
+    };
+    // The legacy list counts when it is the only one.
+    fill(LEGACY_ENABLED, 256);
+    let in_room = new_pack(Some(ROOM), "new", true);
+    for _ in 0..2 {
+        for err in [
+            f.create_own("a").await.unwrap_err(),
+            f.gateway
+                .create_image_pack(f.account, &in_room)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, GatewayError::Invalid(_)), "{err:?}");
+        }
+        assert!(f.writes().is_empty());
+        fill(ENABLED, 256);
+    }
+    // One that is not to be enabled needs no place.
+    f.gateway
+        .create_image_pack(f.account, &new_pack(Some(ROOM), "off", false))
+        .await
+        .unwrap();
+
+    // Two at once, and one place.
+    fill(ENABLED, 255);
+    let (a, b) = tokio::join!(f.create_own("a"), f.create_own("b"));
+    assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+    let (made, refused) = if a.is_ok() { ("a", "b") } else { ("b", "a") };
+    let room = a.or(b).unwrap().room_id;
+    assert!(f.hs().pack(&room, STABLE, refused).is_none());
+    // Its retry finds it in the full list.
+    assert_eq!(f.create_own(made).await.unwrap().room_id, room);
 }

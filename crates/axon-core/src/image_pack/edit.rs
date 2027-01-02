@@ -268,13 +268,18 @@ impl PackEdit {
                     .push(key.clone());
             }
         }
+        // An image set again as it already is, by a retry, takes nothing. That
+        // needs the shortcode to name only that image: another key that reads
+        // as it holds a different one, which setting this would remove.
         let holds = |images: &Map<String, Value>, shortcode: &str, url: &str| {
-            images
+            holders
                 .get(shortcode)
-                .is_some_and(|image| image.get("url").and_then(Value::as_str) == Some(url))
+                .is_some_and(|keys| keys.len() == 1 && keys[0] == shortcode)
+                && images
+                    .get(shortcode)
+                    .is_some_and(|image| image.get("url").and_then(Value::as_str) == Some(url))
         };
         if !self.replace {
-            // An image set again as it already is, by a retry, takes nothing.
             let taken: BTreeSet<String> = self
                 .set
                 .iter()
@@ -290,15 +295,19 @@ impl PackEdit {
         }
 
         let clear = |images: &mut Map<String, Value>, shortcode: &str| {
-            let mut replaced = None;
-            for key in holders.get(shortcode).into_iter().flatten() {
-                let image = images.remove(key);
-                // The exact key is the image the reader shows, if it is there.
-                if key == shortcode || replaced.is_none() {
-                    replaced = image;
-                }
-            }
-            replaced
+            let mut replaced: Vec<Value> = holders
+                .get(shortcode)
+                .into_iter()
+                .flatten()
+                .filter_map(|key| images.remove(key))
+                .collect();
+            // The reader shows the first usable one, so that is the image whose
+            // description the user saw.
+            let shown = replaced
+                .iter()
+                .position(|image| image.get("url").is_some_and(Value::is_string))
+                .unwrap_or(0);
+            (!replaced.is_empty()).then(|| replaced.swap_remove(shown))
         };
         for (to, image) in moved {
             clear(images, to);
@@ -384,6 +393,21 @@ impl NewImage {
 /// An enabled list's `rooms`, as far as it is readable.
 fn rooms(list: &Map<String, Value>) -> Option<&Map<String, Value>> {
     list.get("rooms").and_then(Value::as_object)
+}
+
+/// Whether `list` has room to enable one more pack, or has this one already.
+/// Without a room, the pack is found by its state key alone, which is only
+/// right for a key that is unique.
+pub fn can_enable(list: &Map<String, Value>, room_id: Option<&str>, state_key: &str) -> bool {
+    let enabled = rooms(list).is_some_and(|rooms| {
+        rooms.iter().any(|(room, packs)| {
+            room_id.is_none_or(|room_id| room_id == room)
+                && packs.get(state_key).is_some_and(Value::is_object)
+        })
+    });
+    enabled
+        || with_enabled(list, room_id.unwrap_or_default(), state_key, true)
+            .is_none_or(|list| !enables_too_many(&list))
 }
 
 /// `list`, the content of either kind of enabled list, with one pack enabled
@@ -617,6 +641,34 @@ mod tests {
         );
     }
 
+    /// Two keys that read as one shortcode are two images, and the reader shows
+    /// the first. Setting either again must not quietly drop the other.
+    #[test]
+    fn setting_an_image_again_does_not_drop_one_that_reads_the_same() {
+        let both = json!({"images": {
+            " cat": {"url": "mxc://example.org/shown", "body": "Shown", "org.example.extra": 1},
+            "cat": {"url": "mxc://example.org/hidden", "body": "Hidden"},
+        }});
+        for url in ["shown", "hidden"] {
+            let mut edit = set(vec![image("cat", url)]);
+            assert_eq!(
+                edit.apply(&both),
+                Err(PackError::ShortcodesTaken(vec!["cat".into()])),
+                "{url}"
+            );
+            edit.replace = true;
+            assert_eq!(
+                edit.apply(&both).unwrap(),
+                json!({"images": {"cat": {
+                    "url": format!("mxc://example.org/{url}"),
+                    "body": "Shown",
+                    "org.example.extra": 1,
+                }}}),
+                "{url}"
+            );
+        }
+    }
+
     #[test]
     fn setting_the_same_image_again_is_not_a_conflict() {
         let edit = set(vec![image("new", "new")]);
@@ -811,5 +863,12 @@ mod tests {
         };
         assert!(!enables_too_many(&of(255)));
         assert!(enables_too_many(&of(256)));
+
+        assert!(can_enable(&of(254), None, "new"));
+        assert!(!can_enable(&of(255), None, "new"));
+        assert!(!can_enable(&of(255), Some("!b:hs"), "7"));
+        // One that is enabled already takes no more room.
+        assert!(can_enable(&of(255), None, "7"));
+        assert!(can_enable(&of(255), Some("!a:hs"), "7"));
     }
 }

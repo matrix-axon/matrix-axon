@@ -711,7 +711,8 @@ export interface paths {
          * Upload an image for a pack
          * @description Upload a staged image to the homeserver, for a pack to be saved later. A
          *     PNG, JPEG, GIF or WebP, recognized by its bytes and not by its declared type,
-         *     of at most 10 MiB and 16,384 pixels a side. Axon reads its dimensions. Pack
+         *     of at most 10 MiB, 16,384 pixels a side and about 22 megapixels. Axon checks
+         *     that it is complete and reads its dimensions. Pack
          *     images are never encrypted, even in an encrypted room. One that is never put
          *     in a pack stays on the homeserver.
          */
@@ -1427,7 +1428,9 @@ export interface paths {
          * Delete an image pack
          * @description Stop enabling a pack for this account, then clear it for everyone. Matrix
          *     cannot remove a state event, so the pack is left empty, which every client
-         *     reads as no pack. Deleting a pack that is already cleared succeeds.
+         *     reads as no pack. A legacy copy is cleared too, and first. When a write
+         *     fails, the pack is still listed and can be deleted again. Deleting a pack
+         *     that is already cleared succeeds.
          */
         delete: operations["delete_image_pack"];
         options?: never;
@@ -11336,7 +11339,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiResponse_ImagePackDto"];
                 };
             };
-            /** @description Malformed request or shortcode */
+            /** @description Malformed request or shortcode, or 256 packs are enabled already. Nothing was written */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -29,6 +29,7 @@ mod matrix_oauth_grant;
 mod media;
 mod member_profiles;
 mod oauth;
+mod pack_image;
 mod pem;
 mod preview_generation;
 mod push;
