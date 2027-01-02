@@ -180,7 +180,7 @@ Revoking an OAuth session's access token always goes through, even on an instanc
 
 Revoking a session's access token has to end the session, and the access token is only half of it: left alone, the refresh token would mint a replacement on the client's next request.
 Nothing ties an access token to the refresh chain that minted it, only to its identity and client, so the revoke also revokes every refresh token for that identity and client.
-That is the cut refresh-token reuse detection already makes (ADR 0054), and it has the same width: every session that client holds for that identity is signed out, the caller's own included if it is one of them.
+That was also the cut refresh-token reuse detection made (ADR 0054) until its 2027-01-01 amendment narrowed it to one session; this revoke keeps its width: every session that client holds for that identity is signed out, the caller's own included if it is one of them.
 Access tokens those sessions already hold are not chased; they expire within the access-token lifetime.
 Ending exactly one session would need a session id carried from the refresh chain onto each access token, which this record does not add.
 Revoking a token that is already revoked repeats the refresh-token cut, so a session token revoked by a build that predates this still ends up unable to renew.

@@ -677,3 +677,21 @@ Keep black-box smoke additions in their own smoke-silo PR.
 The release gate includes real-device first and repeat sign-in, binding, cancellation/retry, restart, refresh, logout, and deletion/revocation, plus Google/Microsoft regression checks.
 Logs and persisted test artifacts must contain no real tokens, authorization codes, private keys, or client-secret JWTs.
 App Review needs a working review deployment and instructions that exercise the actual supported flow.
+
+## Amendment, 2027-01-01: reuse ends one session, and a revoked token is not reuse
+
+Reuse detection revoked every active refresh token for the identity and client, and treated any token with `revoked_at` set as reused.
+Installed apps share one client ID, so a replay on one device signed out all of them.
+Each of those devices then held a revoked token, and presenting it counted as reuse again.
+The devices signed each other out in a loop that signing in again did not end ([issue 1784](https://github.com/matrix-axon/matrix-axon/issues/1784)).
+
+Two rules replace that:
+
+- A token is reused only if it was exchanged, which is when `replaced_by` is set.
+  A token revoked any other way is refused with `invalid_grant` and changes nothing else.
+- Reuse ends the session the token belongs to, identified by `session_id`, and deletes that session's push registrations.
+  Every rotation copies the session id, so this still covers the whole chain a stolen token came from.
+
+A thief who holds a token from one session gains nothing over the other sessions, so narrowing the cut does not weaken the response to theft.
+Access tokens already issued are still left to expire, as before.
+Revoking a token explicitly (ADR 0109) still ends every session for that identity and client.
