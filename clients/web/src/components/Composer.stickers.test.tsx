@@ -513,6 +513,17 @@ async function suggestions(names: string[]) {
       })
       await waitFor(() => expect(shown()).toHaveLength(next.length))
     },
+    /** Change the packs while nothing is being completed. */
+    changeUnseen(next: string[]) {
+      served.names = next
+      act(() => {
+        revision.value += 1
+      })
+    },
+    type(value: string) {
+      fireEvent.input(view.input, { target: { value } })
+    },
+    shown,
   }
 }
 
@@ -550,4 +561,26 @@ it('chooses no other suggestion when the chosen one goes away', async () => {
   // Typing on starts again from the first.
   fireEvent.input(view.input, { target: { value: ':zac' } })
   await waitFor(() => expect(view.selected()).toEqual([':zac:']))
+})
+
+it('starts from the new packs when they changed while no name was typed', async () => {
+  const view = await suggestions(['zaa', 'zab'])
+  view.type('')
+  view.changeUnseen(['zab', 'zac'])
+  view.type(':z')
+  await waitFor(() => expect(view.shown()).toHaveLength(2))
+  expect(view.selected()).toEqual([':zab:'])
+})
+
+it('starts from the first suggestion when the same name is typed again', async () => {
+  const view = await suggestions(['zaa', 'zab'])
+  view.type(':z')
+  await waitFor(() => expect(view.selected()).toEqual([':zaa:']))
+  fireEvent.keyDown(view.input, { key: 'ArrowDown' })
+  expect(view.selected()).toEqual([':zab:'])
+  fireEvent.keyDown(view.input, { key: 'Enter' })
+  expect(view.input.value).toBe(':zab: ')
+  view.type('')
+  view.type(':z')
+  await waitFor(() => expect(view.selected()).toEqual([':zaa:']))
 })

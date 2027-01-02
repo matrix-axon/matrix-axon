@@ -81,6 +81,26 @@ function Packs() {
   // Leaving the page stops showing the accounts, so returning reads again.
   useEffect(() => () => imagePacks.show([]), [imagePacks])
 
+  if (active.length === 0) {
+    if (accounts.loading.value) return <p class="muted">Loading accounts…</p>
+    return accounts.error.value === null ? (
+      <p class="muted">
+        No signed-in Matrix accounts. Sign in to one under Accounts.
+      </p>
+    ) : (
+      <div role="alert">
+        <p class="error">Could not load the accounts: {accounts.error.value}</p>
+        <button
+          type="button"
+          class="ghost"
+          onClick={() => void accounts.refresh()}
+        >
+          Retry
+        </button>
+      </div>
+    )
+  }
+
   return (
     <>
       <p class="muted">
@@ -301,8 +321,10 @@ function AccountPacks({
   // Axon hides these rooms everywhere else, so one with no packs is listed
   // too: this is the only place to leave it. The account's own is not, which
   // no pack says here, so its creator does. Until the list is in, all of them
-  // would look empty.
-  const emptyRooms = (value === null ? [] : [...joined.values()])
+  // would look empty, as would one whose packs were cut off a partial list.
+  const emptyRooms = (
+    value === null || value.partial ? [] : [...joined.values()]
+  )
     .filter(
       (room) =>
         isPackRoom(room) &&

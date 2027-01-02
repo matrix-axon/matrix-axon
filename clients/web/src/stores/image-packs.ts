@@ -15,9 +15,9 @@
  * asks for one more. Writes that land while a read is out are applied on top of
  * its answer, which may predate them and would undo them on screen.
  *
- * Several packs are written one at a time: the server takes a lock for each
- * write, so sent together the last ones would time out waiting for the first.
- * They go on after the page is left, and show as saving when it is opened
+ * An account's packs are written one at a time: the server takes a lock for
+ * each write, so sent together the last ones would time out waiting for the
+ * first. They go on after the page is left, and show as saving when it is opened
  * again.
  */
 import { batch, effect, signal, type ReadonlySignal } from '@preact/signals'
@@ -182,6 +182,8 @@ export function createImagePacksStore(
   const entries = new Map<string, Entry>()
   /** Every account's `saving`, which outlives the account being shown. */
   const pending = new Map<string, ReadonlyMap<string, boolean>>()
+  /** Each account's last write, which the next one waits for. */
+  const writing = new Map<string, Promise<unknown>>()
   /** Changes that concern every account, which a reconnect is. */
   const shared = signal(0)
   const changes = signal<ReadonlyMap<string, number>>(new Map())
@@ -312,6 +314,20 @@ export function createImagePacksStore(
     }
   }
 
+  /** Write one pack once the account's earlier writes are answered. */
+  function writeInTurn(
+    accountId: string,
+    pack: ImagePackRef,
+    enabled: boolean,
+  ): Promise<string | null> {
+    // `write` never rejects, so one that fails does not stop the next.
+    const turn = (writing.get(accountId) ?? Promise.resolve()).then(() =>
+      write(accountId, pack, enabled),
+    )
+    writing.set(accountId, turn)
+    return turn
+  }
+
   /** Change what is pending for the account, here and where it is shown. */
   function setPending(
     accountId: string,
@@ -347,7 +363,7 @@ export function createImagePacksStore(
     let landed = false
     let failed = false
     for (const [index, pack] of wanted.entries()) {
-      const message = await write(accountId, pack, enabled)
+      const message = await writeInTurn(accountId, pack, enabled)
       batch(() => {
         if (message === null) {
           landed = true

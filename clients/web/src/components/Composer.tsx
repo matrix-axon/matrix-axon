@@ -762,7 +762,12 @@ export function Composer({
   // gives way to theirs, which go above the Unicode ones.
   const firstEmoji = packsLoaded ? emojiMatches[0]?.value : undefined
   useEffect(() => {
-    if (firstEmoji === undefined || emojiChoiceQuery === null) return
+    if (emojiChoiceQuery === null) {
+      // The same query later on is a new one, and starts from the first.
+      setEmojiChoice(null)
+      return
+    }
+    if (firstEmoji === undefined) return
     setEmojiChoice((current) =>
       current?.query === emojiChoiceQuery
         ? current

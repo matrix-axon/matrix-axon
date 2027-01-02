@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   loadImagePacks,
   imageShortcodeSuggestions,
@@ -41,7 +41,8 @@ export function useImagePackCompletions(
     revision: number
     data: Map<'emoticon' | 'sticker', { loadedAt: number; data: EmojiPacks }>
   } | null>(null)
-  useEffect(() => {
+  // Before painting, or suggestions from the cache would show a frame late.
+  useLayoutEffect(() => {
     if (!api || !accountId || !roomId) {
       cache.current = null
       setSnapshot(null)
@@ -56,7 +57,12 @@ export function useImagePackCompletions(
       cache.current.revision = revision
       cache.current.data.clear()
     }
-    if (!active) return
+    if (!active) {
+      // The next query must not start with packs that may be out of date by
+      // then: the composer would choose one of them.
+      setSnapshot(null)
+      return
+    }
     const current = cache.current
     const cached = current.data.get(usage)
     if (cached && Date.now() - cached.loadedAt < SNAPSHOT_TTL_MS) {

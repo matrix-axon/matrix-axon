@@ -100,12 +100,14 @@ async function page({
   unavailable = [],
   rooms = ROOMS,
   capability = true,
+  partial = false,
 }: {
   accounts?: Array<[string, string]>
   packs?: ImagePack[]
   unavailable?: ImagePackList['unavailable']
   rooms?: ReturnType<typeof room>[]
   capability?: boolean | null
+  partial?: boolean
 } = {}) {
   const served: {
     rooms: typeof rooms
@@ -172,7 +174,7 @@ async function page({
         data: {
           packs: params.account === ALICE ? served.packs : [],
           unavailable: params.account === ALICE ? served.unavailable : [],
-          partial: false,
+          partial,
         },
       })
     }),
@@ -421,6 +423,48 @@ it('offers to leave an empty pack room only when it knows who made it', async ()
   expect(
     await screen.findByRole('button', { name: 'Leave Blob packs' }),
   ).toBeTruthy()
+})
+
+it('takes no pack room for empty when the list of packs is cut short', async () => {
+  await page({ packs: [PACKS[1]], partial: true })
+  expect(
+    await screen.findByText('There are more packs than are listed here.'),
+  ).toBeTruthy()
+  // Time enough to have asked who made the rooms.
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.queryByText('No packs were found in this room.')).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Leave/ })).toBeNull()
+})
+
+it('says when the accounts are loading or could not be loaded, and retries', async () => {
+  let fail = true
+  server.use(
+    http.get(`${V1}/capabilities`, () =>
+      HttpResponse.json({ data: { image_pack_management: true } }),
+    ),
+    http.get(`${V1}/accounts`, () =>
+      fail
+        ? HttpResponse.json(
+            { error: { code: 'internal', message: 'database is down' } },
+            { status: 500 },
+          )
+        : HttpResponse.json({ data: [] }),
+    ),
+  )
+  const services = testServices()
+  render(
+    <ServicesContext.Provider value={services}>
+      <EmojiPage />
+    </ServicesContext.Provider>,
+  )
+  expect(await screen.findByText('Loading accounts…')).toBeTruthy()
+  await services.accounts.refresh()
+  expect(
+    await screen.findByText('Could not load the accounts: database is down'),
+  ).toBeTruthy()
+  fail = false
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText(/No signed-in Matrix accounts/)).toBeTruthy()
 })
 
 it('removes an enabled pack that is gone, without calling it in use', async () => {

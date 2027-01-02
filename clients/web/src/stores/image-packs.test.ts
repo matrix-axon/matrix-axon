@@ -380,12 +380,12 @@ it('leaves a newer change alone when a later pack of several fails', async () =>
   h.control.failWrite = null
   // The first is saved, so it can be changed again while the second saves.
   const undo = h.store.setEnabled(ACCOUNT, [ref('')], false)
-  await vi.waitFor(() => expect(h.held).toHaveLength(3))
   h.held[1]()
   expect(await all).toBe(false)
   expect([...(h.store.state.value.get(ACCOUNT)?.saving ?? [])]).toEqual([
     [packKey(ROOM, ''), false],
   ])
+  await vi.waitFor(() => expect(h.held).toHaveLength(3))
   h.control.holding = false
   h.held[2]()
   expect(await undo).toBe(true)
@@ -411,4 +411,36 @@ it('goes on writing when the account is hidden, and shows it again as saving', a
   await all
   expect(h.store.state.value.get(ACCOUNT)?.saving.size).toBe(0)
   expect(h.switches()).toEqual({ '': true, b: true })
+})
+
+it('sends separate changes to one account in turn, past one that fails', async () => {
+  const h = harness()
+  await shown(h)
+  h.control.holding = true
+  h.control.failWrite = { status: 400, landed: false }
+  const first = h.store.setEnabled(ACCOUNT, [ref('')], true)
+  const second = h.store.setEnabled(ACCOUNT, [ref('b')], true)
+  const elsewhere = h.store.setEnabled(OTHER, [ref('')], true)
+  // Another account does not wait for this one.
+  await vi.waitFor(() => expect(h.held).toHaveLength(2))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(h.held).toHaveLength(2)
+  expect(h.store.state.value.get(ACCOUNT)?.saving.size).toBe(2)
+  h.control.failWrite = null
+  h.held[0]()
+  expect(await first).toBe(false)
+  await vi.waitFor(() =>
+    expect(h.bodies.at(-1)).toEqual({
+      room_id: ROOM,
+      state_key: 'b',
+      enabled: true,
+    }),
+  )
+  h.control.holding = false
+  await vi.waitFor(() => {
+    for (const answer of h.held) answer()
+    expect(h.store.state.value.get(ACCOUNT)?.saving.size).toBe(0)
+  })
+  expect(await second).toBe(true)
+  await elsewhere
 })

@@ -48,6 +48,13 @@ export function ImagePackPicker({
     }
     const controller = new AbortController()
     let cancelled = false
+    // Packs that are shown stay, with the error above them.
+    const failed = () =>
+      setLoad((shown) =>
+        shown?.id === id && shown.data !== undefined
+          ? { id, data: shown.data, error: `Could not refresh ${label}.` }
+          : { id, error: `Could not load ${label}.` },
+      )
     void (async () => {
       try {
         const { data, status } = await loadImagePacks(
@@ -58,19 +65,20 @@ export function ImagePackPicker({
           controller.signal,
         )
         if (cancelled) return
-        if (!data) {
+        if (!data && status === 404) {
           setLoad({
             id,
-            error:
-              status === 404
-                ? `${usage === 'sticker' ? 'Stickers' : 'Custom emoji'} are unavailable for this room or server.`
-                : `Could not load ${label}.`,
+            error: `${usage === 'sticker' ? 'Stickers' : 'Custom emoji'} are unavailable for this room or server.`,
           })
+          return
+        }
+        if (!data) {
+          failed()
           return
         }
         setLoad({ id, data })
       } catch {
-        if (!cancelled) setLoad({ id, error: `Could not load ${label}.` })
+        if (!cancelled) failed()
       }
     })()
     return () => {
