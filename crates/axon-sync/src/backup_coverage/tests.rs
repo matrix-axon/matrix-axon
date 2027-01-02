@@ -1,6 +1,7 @@
 //! Inspection against a loopback homeserver and a real SDK client, whose
 //! crypto store the tests also hold.
 
+use std::future::Future;
 use std::sync::Mutex;
 
 use axon_core::backup_coverage::BackupCoverageOutcome;
@@ -87,16 +88,26 @@ impl StoredVersion {
     /// `session` as gomuks uploaded it until May 2025: the list of devices
     /// that forwarded it is `null` instead of empty.
     async fn with_null_chain(
-        mut self,
+        self,
         key: &BackupDecryptionKey,
         session: &InboundGroupSession,
     ) -> Self {
         let mut room_key = json!(session.to_backup().await);
         room_key["forwarding_curve25519_key_chain"] = Value::Null;
+        self.with_plaintext(key, session, &room_key)
+    }
+
+    /// An entry for `session` that decrypts to `plaintext`.
+    fn with_plaintext(
+        mut self,
+        key: &BackupDecryptionKey,
+        session: &InboundGroupSession,
+        plaintext: &Value,
+    ) -> Self {
         let public_key =
             Curve25519PublicKey::from_base64(&key.megolm_v1_public_key().to_base64()).unwrap();
         let message = PkEncryption::from_key(public_key)
-            .encrypt(room_key.to_string().as_bytes())
+            .encrypt(plaintext.to_string().as_bytes())
             .unwrap();
         let encode = |bytes| Base64::<Standard>::new(bytes).encode();
         let entry = json!({
@@ -200,6 +211,16 @@ pub(crate) fn app(backups: Shared) -> Router {
             None => not_found(),
         }
     };
+    let room_key = |State(backups): State<Shared>,
+                    Path((_, session)): Path<(String, String)>,
+                    Query(query): Query<HashMap<String, u64>>| async move {
+        let backups = backups.lock().unwrap();
+        let stored = backups.versions.get(&query["version"]);
+        match stored.and_then(|stored| stored.sessions.get(&session)) {
+            Some(entry) => Json(entry.clone()).into_response(),
+            None => not_found(),
+        }
+    };
     Router::new()
         .route("/_matrix/client/v3/room_keys/version", get(latest))
         .route(
@@ -210,6 +231,10 @@ pub(crate) fn app(backups: Shared) -> Router {
         .route(
             "/_matrix/client/v3/room_keys/keys/{room_id}",
             get(room_keys),
+        )
+        .route(
+            "/_matrix/client/v3/room_keys/keys/{room_id}/{session_id}",
+            get(room_key),
         )
         .fallback(|| async { not_found() })
         .with_state(backups)
@@ -580,6 +605,36 @@ impl std::io::Write for CapturedLogs {
     }
 }
 
+/// Axon's default log filter.
+fn default_filter() -> String {
+    let config: axon_core::config::LogConfig = serde_json::from_str("{}").unwrap();
+    config.level
+}
+
+/// What `work` logs on this thread under `filter`.
+async fn logs_of(filter: &str, work: impl Future<Output = ()>) -> String {
+    // A second, inert dispatcher keeps a parallel test's callsite interest
+    // from hiding events from this capture.
+    let _inert = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let captured = CapturedLogs::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    work.await;
+    drop(guard);
+    let logs = captured.0.lock().unwrap().clone();
+    String::from_utf8(logs).unwrap()
+}
+
+fn warnings(logs: &str) -> Vec<&str> {
+    logs.lines().filter(|line| line.contains("WARN")).collect()
+}
+
 /// The default filter mutes the SDK's own backup module, where issue 1781 went
 /// unnoticed. One line per room must get through it, and no line per key.
 #[tokio::test]
@@ -596,30 +651,12 @@ async fn skipped_backup_keys_log_one_line_per_room_under_the_default_filter() {
     let fixture = Fixture::new([(1, version)]).await;
     fixture.use_key(&key, "1").await;
 
-    // A second, inert dispatcher keeps a parallel test's callsite interest
-    // from hiding events from this capture.
-    let _inert = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let config: axon_core::config::LogConfig = serde_json::from_str("{}").unwrap();
-    let captured = CapturedLogs::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_env_filter(tracing_subscriber::EnvFilter::new(config.level))
-        .with_writer(move || writer.clone())
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
-    fixture
-        .client
-        .encryption()
-        .backups()
-        .download_room_keys_for_room(&room())
-        .await
-        .unwrap();
-    drop(guard);
-
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    let lines: Vec<&str> = logs.lines().filter(|line| line.contains("WARN")).collect();
+    let backups = fixture.client.encryption().backups();
+    let logs = logs_of(&default_filter(), async {
+        backups.download_room_keys_for_room(&room()).await.unwrap();
+    })
+    .await;
+    let lines = warnings(&logs);
     assert_eq!(lines.len(), 1, "{logs}");
     for field in [
         "Skipped room keys from the backup",
@@ -629,6 +666,77 @@ async fn skipped_backup_keys_log_one_line_per_room_under_the_default_filter() {
         "first_error=",
     ] {
         assert!(lines[0].contains(field), "{field} not in {logs}");
+    }
+}
+
+/// The SDK also downloads keys one at a time, as messages fail to decrypt.
+#[tokio::test]
+async fn skipped_backup_keys_downloaded_singly_warn_once_per_room() {
+    let key = BackupDecryptionKey::new();
+    let other = BackupDecryptionKey::new();
+    let unreadable = [session(), session(), session()];
+    let mut version = StoredVersion::new(&key);
+    for session in &unreadable {
+        version = version.with(&other, session).await;
+    }
+    let fixture = Fixture::new([(1, version)]).await;
+    fixture.use_key(&key, "1").await;
+
+    let backups = fixture.client.encryption().backups();
+    let logs = logs_of(&default_filter(), async {
+        for session in &unreadable {
+            assert!(backups
+                .download_room_key(&room(), session.session_id())
+                .await
+                .unwrap());
+        }
+    })
+    .await;
+    assert_eq!(warnings(&logs).len(), 1, "{logs}");
+
+    // The earlier warning must not hide how many keys the room is missing.
+    let logs = logs_of(&default_filter(), async {
+        backups.download_room_keys_for_room(&room()).await.unwrap();
+    })
+    .await;
+    let lines = warnings(&logs);
+    assert_eq!(lines.len(), 1, "{logs}");
+    assert!(lines[0].contains("skipped=3"), "{logs}");
+}
+
+/// A JSON error quotes a string that it did not expect, and here that string
+/// is the whole room key.
+#[tokio::test]
+async fn skipped_backup_keys_do_not_put_the_key_in_the_log() {
+    let key = BackupDecryptionKey::new();
+    let encoded_twice = session();
+    let room_key = json!(encoded_twice.to_backup().await);
+    let secret = room_key["session_key"].as_str().unwrap();
+    let version = StoredVersion::new(&key).with_plaintext(
+        &key,
+        &encoded_twice,
+        &Value::String(room_key.to_string()),
+    );
+    for filter in [default_filter().as_str(), "matrix_sdk::encryption=debug"] {
+        // A new client each time: a repeat for one key does not warn again.
+        let fixture = Fixture::new([(1, version.clone())]).await;
+        fixture.use_key(&key, "1").await;
+        let backups = fixture.client.encryption().backups();
+        let logs = logs_of(filter, async {
+            backups.download_room_keys_for_room(&room()).await.unwrap();
+        })
+        .await;
+        assert_eq!(warnings(&logs).len(), 1, "{filter}");
+        assert!(
+            logs.contains("Data error in the JSON at line 1"),
+            "{filter}"
+        );
+        // No message here: a failure must not print the key either.
+        assert!(!logs.contains("session_key"), "{filter}");
+        assert!(!logs.contains(secret), "{filter}");
+        if filter.ends_with("debug") {
+            assert!(logs.contains(encoded_twice.session_id()), "{filter}");
+        }
     }
 }
 

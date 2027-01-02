@@ -311,11 +311,14 @@ Remove the patch once a released SDK passes that test without it.
 ## Skipped backup keys in the log
 
 Apply `backup-skipped-keys-sdk.patch` after `matrix-sdk-sliding-sync-pre-checkpoint.patch` in the SDK crate.
-It changes `src/encryption/backups/mod.rs`.
+It changes `mod.rs` and `types.rs` in `src/encryption/backups`.
 
 The stock 0.21.0 crate logs a warning for each downloaded key that it cannot read.
 One account can have hundreds, so Axon's default log filter mutes that module, and issue 1781 went unnoticed.
-With the patch, each download logs one warning per room that has such keys, with their number and the first error.
+With the patch, each download logs one warning per room that has such keys, with their number and the kind of the first error.
+The SDK also downloads keys one at a time when a message fails to decrypt.
+Such a download warns only if the room has had no warning since the client started.
+The text of the error is never logged, because a JSON error can quote the decrypted room key.
 The warning has its own target, `matrix_sdk::encryption::backup_import`, so configurations that already mute the module still show it.
 The line for each key is now logged at debug level.
 
