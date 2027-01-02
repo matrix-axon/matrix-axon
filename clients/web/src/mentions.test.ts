@@ -56,6 +56,28 @@ describe('mention and room suggestions', () => {
       roomReferenceSuggestions(rooms, new Map(), 'Ops Team')[0].value,
     ).toBe('#ops:hs')
   })
+
+  it('does not offer a pack room, but still links its alias (ADR 0156)', () => {
+    const rooms = [
+      room({
+        room_id: '!packs:hs',
+        name: 'Packs',
+        canonical_alias: '#packs:hs',
+        room_type: 'com.beeper.image_pack',
+      }),
+    ]
+
+    expect(roomReferenceSuggestions(rooms, new Map(), 'pa')).toEqual([])
+    expect(
+      formatMessageBody('see #packs:hs', {
+        accountId: ACCOUNT,
+        members: [],
+        rooms,
+        roomTitles: new Map(),
+        emojiEntries: [],
+      }).formatted_body,
+    ).toContain('#packs:hs</a>')
+  })
 })
 
 describe('formatMessageBody', () => {

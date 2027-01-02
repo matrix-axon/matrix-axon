@@ -3220,6 +3220,50 @@ describe('room command', () => {
     await waitFor(() => expect(document.activeElement).toBe(newComposer))
   })
 
+  it.each(['/room', '/pin'])(
+    '%s neither offers nor resolves an image pack room (ADR 0156)',
+    async (command) => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              {
+                account_id: ACCOUNT,
+                account_user_id: OWN_USER,
+                room_id: ROOM,
+                name: 'Ops',
+                last_activity_ts: 0,
+              },
+              {
+                account_id: ACCOUNT,
+                account_user_id: OWN_USER,
+                room_id: OTHER_ROOM,
+                name: 'packs',
+                room_type: 'com.beeper.image_pack',
+                last_activity_ts: 1,
+              },
+            ],
+          }),
+        ),
+      )
+      const { findByLabelText, findByText, queryByRole } = renderRoom([
+        event('$root', 100),
+      ])
+      const textarea = (await findByLabelText(
+        'Message Ops',
+      )) as HTMLTextAreaElement
+
+      fireEvent.input(textarea, { target: { value: `${command} packs` } })
+      expect(queryByRole('listbox', { name: 'Room matches' })).toBeNull()
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+
+      expect(await findByText('room not found: packs')).toBeTruthy()
+      expect(window.location.pathname).not.toContain(
+        encodeURIComponent(OTHER_ROOM),
+      )
+    },
+  )
+
   it('/switch is a /room alias', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
@@ -3345,6 +3389,50 @@ describe('room command', () => {
           ?.tags?.some((tag) => tag.name === 'm.favourite'),
       ).toBe(false),
     )
+  })
+
+  it('/unpin finds a favourite pack room by name, after any listed room (ADR 0156)', async () => {
+    const row = (room_id: string, name: string, room_type: string | null) => ({
+      account_id: ACCOUNT,
+      account_user_id: OWN_USER,
+      room_id,
+      name,
+      room_type,
+      last_activity_ts: 0,
+      tags: [{ name: 'm.favourite', order: 0.5 }],
+    })
+    const pack = 'com.beeper.image_pack'
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            row(ROOM, 'Ops', null),
+            row('!packs:hs', 'Packs', pack),
+            row('!listed:hs', 'Stickers', null),
+            row('!hidden:hs', 'Stickers', pack),
+          ],
+        }),
+      ),
+    )
+    const { services, findByLabelText } = renderRoom([event('$root', 100)])
+    const textarea = (await findByLabelText(
+      'Message Ops',
+    )) as HTMLTextAreaElement
+    const favourites = () =>
+      services.rooms.rooms.value
+        .filter((room) => room.tags?.some((tag) => tag.name === 'm.favourite'))
+        .map((room) => room.room_id)
+    const run = (command: string) => {
+      fireEvent.input(textarea, { target: { value: command } })
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+    }
+
+    run('/unpin Packs')
+    await waitFor(() =>
+      expect(favourites()).toEqual([ROOM, '!listed:hs', '!hidden:hs']),
+    )
+    run('/unpin Stickers')
+    await waitFor(() => expect(favourites()).toEqual([ROOM, '!hidden:hs']))
   })
 
   it('/lowpriority toggles, and on/off set, the current room', async () => {

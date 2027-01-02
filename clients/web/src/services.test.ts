@@ -158,6 +158,8 @@ function roomsStub() {
   const empty = signal<never[]>([])
   const stub = {
     rooms: computed(() => empty.value),
+    listedRooms: computed(() => empty.value),
+    isHiddenRoom: () => false,
     unreadKeys: computed(() => new Set<string>()),
     activityKeys: computed(() => new Set<string>()),
     unreadTotal: computed(() => 0),

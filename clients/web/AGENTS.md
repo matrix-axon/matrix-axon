@@ -40,6 +40,12 @@ before starting a milestone.
   stores, built once in `createServices()`, provided via context
   (`useServices()`). Tests build the same graph over msw + in-memory
   storage via `src/test/services.ts` — components never construct services.
+- **Image pack rooms are hidden** (ADR 0156 § 2, `isPackRoom`).
+  `rooms.listedRooms` leaves them out: read it for anything that offers rooms to choose from.
+  `rooms.rooms` has every joined room, for looking one up: a pack room opened from a link still needs its title.
+  The rooms store gives a pack room no unread counts, so no total has to filter.
+  Unread threads are different: `threadUnread.entries` keeps a pack room's, because the open room holds its read receipt back for them, and `listedEntries` and `count` leave them out.
+  The iOS share extension filters its own list, in `TextShare.swift`.
 - **Space visibility** comes from `spaces.visible`, independent of room filters and sort.
   The picker uses the joined graph and cached browse memberships, scoped to the account.
   Keep joined branches, including parents whose only children are subspaces.

@@ -242,7 +242,7 @@ export function RoomList() {
       )
   }, [])
 
-  const allRooms = rooms.rooms.value
+  const allRooms = rooms.listedRooms.value
   const selectedSpace = spaces.selected.value
   const selectedRooms = spaces.selectedRooms.value
   // A space whose children have not loaded must not read as "this space

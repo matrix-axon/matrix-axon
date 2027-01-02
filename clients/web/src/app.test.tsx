@@ -1121,6 +1121,53 @@ describe('App', () => {
     expect(await findByText('thread reply')).toBeTruthy()
   })
 
+  it('takes a thread off the topbar when its room turns out to be a pack room (ADR 0156)', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, async () => {
+        await held
+        return HttpResponse.json({
+          data: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: ACCOUNT_DTO.user_id,
+              room_id: ROOM,
+              name: 'Packs',
+              room_type: 'com.beeper.image_pack',
+              last_activity_ts: 0,
+            },
+          ],
+        })
+      }),
+    )
+    const services = testServices()
+    services.threadUnread.recordLiveEvent(
+      {
+        account_id: ACCOUNT,
+        room_id: ROOM,
+        event_id: '$reply',
+        sender: '@alice:example.org',
+        origin_ts: 200,
+        arrival_order: 200,
+        type: 'm.room.message',
+        body: 'thread reply',
+        relates_to: { rel_type: 'm.thread', event_id: '$root' },
+      } as unknown as EventDto,
+      { roomTitle: ROOM },
+    )
+    const { findByRole, queryByText } = render(<App services={services} />)
+    fireEvent.click(await findByRole('button', { name: 'Unread threads, 1' }))
+    await findByRole('dialog', { name: 'Unread threads' })
+    expect(queryByText('thread reply')).toBeTruthy()
+
+    release()
+    await waitFor(() => expect(queryByText('thread reply')).toBeNull())
+    expect(services.threadUnread.count.value).toBe(0)
+  })
+
   it('tracks the visual viewport for iOS keyboard accessory panning', async () => {
     const listeners = new Map<string, EventListener>()
     const viewport = {

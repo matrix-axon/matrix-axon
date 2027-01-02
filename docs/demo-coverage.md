@@ -171,6 +171,9 @@ shows it.
   The `spaces` scene demonstrates populated spaces but does not exercise empty-root hiding or restoration after a membership update.
 - **Favourite reorder and space order.**
   Durable `m.favourite` reorder and the instance `space_order` rail are not shown in a scene.
+- **Image pack rooms.**
+  The corpus has no room that only holds image packs, so the recordings do not show that Axon leaves one out of the room list.
+  `stores/rooms.test.ts`, `RoomList.test.tsx` and `RoomPage.messaging.test.tsx` cover the web client.
 - **Low priority and room notification modes.**
   No scene marks a room low priority, so the room list's low-priority separator is not recorded.
   Room Information's **Room list** and **Notifications** sections, and `/lowpriority`, `/direct`, `/notify`, `/mute`, and `/unmute`, are not shown either.

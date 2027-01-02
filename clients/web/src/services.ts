@@ -2225,7 +2225,7 @@ export function createServices(
     },
   )
   const search = createSearchStore(api)
-  const threadUnread = createThreadUnreadStore()
+  const threadUnread = createThreadUnreadStore(undefined, rooms.isHiddenRoom)
   const ephemeral = createEphemeralStore()
   const ephemeralSender = createEphemeralSender(api)
   // Same-origin by default (the dev/reverse proxy); a cross-origin base is set

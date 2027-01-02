@@ -84,6 +84,33 @@ describe('parseSearchTokens', () => {
     })
   })
 
+  it('reaches a hidden pack room by id, not by name (ADR 0156)', () => {
+    const packs = (roomId: string, name: string) =>
+      room(ACCOUNT_A, roomId, { name, room_type: 'com.beeper.image_pack' })
+    const withPacks: SearchTokenContext = {
+      ...ctx,
+      rooms: [
+        room(ACCOUNT_A, '!stickers:hs', { name: 'Stickers' }),
+        packs('!packs:hs', 'Stickers'),
+        // A room version 12 id, which has no server part.
+        packs('!v12packs', 'Only packs'),
+      ],
+    }
+    const scopeOf = (tokens: string) => parseSearchTokens(tokens, withPacks)
+
+    expect(scopeOf('room:Stickers x')).toMatchObject({
+      errors: [],
+      query: { scope: { kind: 'room', roomId: '!stickers:hs' } },
+    })
+    expect(scopeOf('room:"Only packs" x').errors).toHaveLength(1)
+    for (const roomId of ['!packs:hs', '!v12packs']) {
+      expect(scopeOf(`account:${ACCOUNT_A} room:${roomId} x`)).toMatchObject({
+        errors: [],
+        query: { scope: { kind: 'room', accountId: ACCOUNT_A, roomId } },
+      })
+    }
+  })
+
   it('narrows room: resolution to the account: filter', () => {
     const { query, errors } = parseSearchTokens(
       'room:lounge account:bob x',

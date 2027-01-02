@@ -263,6 +263,11 @@ public enum SharePreviewFallback: String, Error, CaseIterable {
 /// owner/revision fences protect each checkpoint; network waits never hold it.
 public final class TextShareSender {
   private static let log = Logger(subsystem: "org.matrixaxon.axon", category: "share-sender")
+  /// Spaces, and rooms that only hold image packs: `PACK_ROOM_TYPES` in
+  /// `src/stores/room-list.ts` (ADR 0156 section 2).
+  private static let hiddenRoomTypes: Set<String> = [
+    "m.space", "com.beeper.image_pack", "m.image_pack", "fi.mau.msc2545.image_pack",
+  ]
   public typealias Request = (ShareSession, String, String, String, Data?, URL?, String?, Int)
     throws -> (Int, Data)
   private let store: ShareStore
@@ -311,7 +316,7 @@ public final class TextShareSender {
       path += "?account_id=" + account
     }
     let rooms: [ShareDestination] = try list(manifest, path, limit: ShareLimits.roomListBytes)
-    return rooms.filter { $0.room_type != "m.space" }
+    return rooms.filter { !Self.hiddenRoomTypes.contains($0.room_type ?? "") }
   }
   /// Accounts are independent of rooms: an active account can have no joined
   /// rooms, and logged-out accounts must not be offered as sending identities.

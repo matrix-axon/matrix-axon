@@ -1,7 +1,7 @@
 import type { components, operations } from './api/schema'
 import { isoCalendarDay, parseCalendarDay } from './calendar-day'
 import { resolveRoomTarget } from './stores/room-command'
-import type { RoomDto } from './stores/room-list'
+import { isPackRoom, type RoomDto } from './stores/room-list'
 
 /**
  * The search query model (ADR 0066): one shape that is simultaneously the
@@ -305,10 +305,14 @@ export function parseSearchTokens(
     scope =
       accountId === undefined ? { kind: 'all' } : { kind: 'account', accountId }
   } else if (roomTarget !== null) {
-    const candidates =
-      account === null
-        ? ctx.rooms
-        : ctx.rooms.filter((room) => room.account_id === account.account_id)
+    // A name does not reach a hidden pack room (ADR 0156 § 2), or it could be
+    // ambiguous with a room that is not on screen. Its id does: the URL of a
+    // search inside the open room names it that way.
+    const candidates = ctx.rooms.filter(
+      (room) =>
+        (account === null || room.account_id === account.account_id) &&
+        (!isPackRoom(room) || room.room_id === roomTarget),
+    )
     const resolution = resolveRoomTarget(candidates, roomTarget)
     const literalAccountId = account?.account_id ?? ctx.current?.accountId
     if (resolution.kind === 'match') {

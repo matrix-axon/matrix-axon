@@ -228,6 +228,7 @@ export function testServices(
   const search = createSearchStore(api)
   const threadUnread = createThreadUnreadStore(
     options.now ?? (() => Date.now()),
+    rooms.isHiddenRoom,
   )
   const ephemeral = createEphemeralStore()
   const ephemeralSender = createEphemeralSender(api)

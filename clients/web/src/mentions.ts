@@ -9,6 +9,7 @@ import { replaceEmojiShortcodes, type EmojiEntry } from './emoji'
 import { protectInlineEmoji, type InlineEmojiReference } from './inline-emoji'
 import type { MemberDto, RoomDto } from './stores/room-list'
 import {
+  isPackRoom,
   localpart,
   memberDisplay,
   roomKey,
@@ -91,7 +92,11 @@ export function roomReferenceSuggestions(
   query: string,
 ): MentionSuggestion[] {
   const normalized = query.toLowerCase()
-  return roomCandidates(rooms, roomTitles)
+  // Not offered, though a pack room's alias typed in full still becomes a link.
+  return roomCandidates(
+    rooms.filter((room) => !isPackRoom(room)),
+    roomTitles,
+  )
     .filter((candidate) =>
       roomSearchFields(candidate).some((field) =>
         field.toLowerCase().startsWith(normalized),

@@ -2139,6 +2139,127 @@ describe('createRoomsStore', () => {
     expect(store.activityKeys.value.has(key)).toBe(false)
   })
 
+  describe('image pack rooms (ADR 0156)', () => {
+    const PACKS = {
+      ...NAMED,
+      room_id: '!packs:hs',
+      name: 'My emoji and stickers',
+      room_type: 'com.beeper.image_pack',
+      notification_count: 4,
+      highlight_count: 1,
+      unread_message_count: 6,
+    }
+    const SPACE = { ...NAMED, room_id: '!space:hs', room_type: 'm.space' }
+    const serve = (...data: unknown[]) =>
+      server.use(
+        http.get(`${BASE_URL}/v1/rooms`, () => HttpResponse.json({ data })),
+      )
+    const ids = (rooms: readonly RoomDto[]) => rooms.map((r) => r.room_id)
+
+    it.each([
+      'com.beeper.image_pack',
+      'm.image_pack',
+      'fi.mau.msc2545.image_pack',
+    ])('keeps a %s room in `rooms` and out of `listedRooms`', async (type) => {
+      serve(NAMED, { ...PACKS, room_type: type }, SPACE)
+      const store = makeStore()
+      await store.refresh()
+      expect(ids(store.rooms.value)).toEqual([
+        NAMED.room_id,
+        PACKS.room_id,
+        SPACE.room_id,
+      ])
+      expect(ids(store.listedRooms.value)).toEqual([
+        NAMED.room_id,
+        SPACE.room_id,
+      ])
+      expect(
+        store.rooms.value
+          .filter((room) => store.isHiddenRoom(ACCOUNT, room.room_id))
+          .map((room) => room.room_id),
+      ).toEqual([PACKS.room_id])
+      // The same room in another account is that account's own row.
+      expect(store.isHiddenRoom('other', PACKS.room_id)).toBe(false)
+    })
+
+    it('lists the same array when there is nothing to hide', async () => {
+      serve(NAMED, SPACE)
+      const store = makeStore()
+      await store.refresh()
+      expect(store.listedRooms.value).toBe(store.rooms.value)
+    })
+
+    it('leaves them out of every unread total, from a list read or live', async () => {
+      serve({ ...NAMED, notification_count: 2 }, PACKS)
+      const store = makeStore()
+      // Before any row says what the room is.
+      store.noteUnreadCounts(ACCOUNT, PACKS.room_id, 3, 0, 3)
+      await store.refresh()
+      const expectHidden = () => {
+        expect(store.unreadCount(roomKey(PACKS))).toBe(0)
+        expect(store.unreadMessageCount(roomKey(PACKS))).toBe(0)
+        expect([...store.unreadKeys.value]).toEqual([roomKey(NAMED)])
+        expect(store.activityKeys.value.size).toBe(0)
+        expect(store.unreadTotal.value).toBe(2)
+      }
+      expectHidden()
+      store.noteUnreadCounts(ACCOUNT, PACKS.room_id, 9, 0, 9)
+      expectHidden()
+      store.noteUnreadCounts(ACCOUNT, PACKS.room_id, 0, 0, 9)
+      expectHidden()
+    })
+
+    it('does not take one shared with a single person for a DM', async () => {
+      serve({ ...PACKS, name: null })
+      const member = (user_id: string) => ({
+        user_id,
+        membership: 'join',
+        display_name: null,
+      })
+      server.use(
+        http.get(
+          `${BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          () =>
+            HttpResponse.json({
+              data: [member('@me:example.org'), member('@bob:example.org')],
+            }),
+        ),
+        http.get(
+          `${BASE_URL}/v1/accounts/:accountId/rooms/:roomId/metadata`,
+          () =>
+            HttpResponse.json({ data: { encryption: { status: 'absent' } } }),
+        ),
+        http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () =>
+          HttpResponse.json({ data: { room_id: '!new-dm:hs' } }),
+        ),
+      )
+      const store = makeStore()
+      await store.refresh()
+      expect(await store.createDm(ACCOUNT, '@bob:example.org')).toEqual({
+        ok: true,
+        roomId: '!new-dm:hs',
+      })
+    })
+
+    it('reads no list again for activity in one', async () => {
+      let reads = 0
+      server.use(
+        http.get(`${BASE_URL}/v1/rooms`, () => {
+          reads += 1
+          return HttpResponse.json({ data: [PACKS] })
+        }),
+      )
+      const store = makeStore()
+      await store.refresh()
+      store.noteUnreadCounts(ACCOUNT, PACKS.room_id, 1, 0, 1)
+      store.noteTimelineEvent(
+        liveMessage('$e', '@bob:example.org', 500, PACKS.room_id),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(reads).toBe(1)
+    })
+  })
+
   describe('counts set while older rows are around (#1601)', () => {
     const DM = {
       ...UNNAMED,

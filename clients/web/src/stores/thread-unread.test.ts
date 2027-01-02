@@ -1,3 +1,4 @@
+import { signal } from '@preact/signals'
 import { describe, expect, it } from 'vitest'
 import type { EventDto } from './timeline'
 import { createThreadUnreadStore } from './thread-unread'
@@ -37,6 +38,30 @@ function event(
 }
 
 describe('createThreadUnreadStore', () => {
+  it('stops listing a thread once its room turns out to be hidden (ADR 0156)', () => {
+    const hidden = signal(false)
+    const store = createThreadUnreadStore(
+      undefined,
+      (accountId, roomId) =>
+        hidden.value && accountId === ACCT && roomId === ROOM,
+    )
+    store.recordLiveEvent(event('$a', 100), { roomTitle: 'Packs' })
+    store.recordLiveEvent(
+      { ...event('$b', 200, { root: '$other:hs' }), room_id: '!ops:hs' },
+      { roomTitle: 'Ops' },
+    )
+    expect(store.count.value).toBe(2)
+    expect(store.listedEntries.value).toBe(store.entries.value)
+
+    hidden.value = true
+    expect(store.count.value).toBe(1)
+    expect(store.listedEntries.value.map((e) => e.roomId)).toEqual(['!ops:hs'])
+    // The room itself still has it, for its badge and its read receipt.
+    expect(store.entries.value).toHaveLength(2)
+    expect(store.isUnread(ACCT, ROOM, ROOT)).toBe(true)
+    expect(store.hasUnreadInRoom(ACCT, ROOM)).toBe(true)
+  })
+
   it('lists the rooms with an unread thread, changing only with the rooms', () => {
     const store = createThreadUnreadStore()
     expect([...store.roomKeys.value]).toEqual([])
