@@ -1,4 +1,4 @@
-import { useId } from 'preact/hooks'
+import { useId, useLayoutEffect, useRef } from 'preact/hooks'
 import { appUrl } from '../../app-base'
 import { useServices } from '../../services'
 import {
@@ -12,6 +12,7 @@ export const SETTINGS_PAGE_TITLES: Record<SettingsPageId, string> = {
   general: 'General',
   accounts: 'Accounts',
   notifications: 'Notifications',
+  emoji: 'Emoji & stickers',
   advanced: 'Advanced',
 }
 
@@ -35,20 +36,44 @@ function settingsPageSummary(
       return browserCanAdoptApp
         ? 'Message alerts, account defaults'
         : 'Message alerts, account defaults, app icon badge'
+    case 'emoji':
+      return 'Custom emoji and sticker packs'
     case 'advanced':
       return 'Encryption warnings, server status, debugging'
   }
 }
 
 /**
+ * The pages to offer. Emoji & stickers needs a server that can manage packs
+ * (ADR 0156 § 5), so it is left out until the server says it does.
+ */
+function useSettingsPages(): readonly SettingsPageId[] {
+  const { capabilities } = useServices()
+  const packs = capabilities.imagePackManagement.value === true
+  return SETTINGS_PAGES.filter((page) => page !== 'emoji' || packs)
+}
+
+/**
  * The row of page links across the top of the settings pane, in the
  * two-pane layout. It scrolls sideways when the pane is too narrow for all
- * four labels (ADR 0148 § 3).
+ * the labels (ADR 0148 § 3), starting with the current page's in view.
  */
 export function SettingsTabs({ current }: { current: SettingsPageId }) {
+  const pages = useSettingsPages()
+  const row = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const nav = row.current
+    const tab = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (nav === null || tab == null) return
+    // Not `scrollIntoView`, which would also scroll the page to the row.
+    const { left, right } = nav.getBoundingClientRect()
+    const box = tab.getBoundingClientRect()
+    if (box.right > right) nav.scrollLeft += box.right - right
+    else if (box.left < left) nav.scrollLeft -= left - box.left
+  }, [current, pages.length])
   return (
-    <nav class="settings-tabs" aria-label="Settings">
-      {SETTINGS_PAGES.map((page) => (
+    <nav ref={row} class="settings-tabs" aria-label="Settings">
+      {pages.map((page) => (
         <a
           key={page}
           href={appUrl(settingsPagePath(page))}
@@ -61,12 +86,13 @@ export function SettingsTabs({ current }: { current: SettingsPageId }) {
   )
 }
 
-/** `/settings` in the single-pane layout: a menu of the four pages. */
+/** `/settings` in the single-pane layout: a menu of the pages. */
 export function SettingsMenu() {
+  const pages = useSettingsPages()
   return (
     <nav aria-label="Settings">
       <ul class="settings-menu">
-        {SETTINGS_PAGES.map((page) => (
+        {pages.map((page) => (
           <SettingsMenuEntry key={page} page={page} />
         ))}
       </ul>
@@ -141,6 +167,12 @@ const SETTINGS_PAGE_ICON_PATHS: Record<SettingsPageId, string[]> = {
   notifications: [
     'M6 16v-5a6 6 0 1 1 12 0v5l2 2H4l2-2Z',
     'M10 20a2 2 0 0 0 4 0',
+  ],
+  // A smiling face.
+  emoji: [
+    'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z',
+    'M8 14c1 1.3 2.3 2 4 2s3-.7 4-2',
+    'M9 9.5v.01M15 9.5v.01',
   ],
   // Code brackets.
   advanced: ['M8 7l-5 5 5 5', 'M16 7l5 5-5 5', 'M14 4l-4 16'],

@@ -356,7 +356,10 @@ export function Composer({
   /** Scope of the attachment staging bucket. Enables native image paste. */
   attachmentScope?: string
   stickers?: StickerPickerOptions
-  emoji?: Pick<StickerPickerOptions, 'api' | 'accountId' | 'roomId'>
+  emoji?: Pick<
+    StickerPickerOptions,
+    'api' | 'accountId' | 'roomId' | 'packRevision'
+  >
   /** Focus this composer when it first mounts. */
   autoFocus?: boolean
   onFocus?(): void
@@ -464,6 +467,11 @@ export function Composer({
     string | null
   >(null)
   const [selectedCommand, setSelectedCommand] = useState(0)
+  /** The chosen emoji suggestion, by value: the list can change under it. */
+  const [emojiChoice, setEmojiChoice] = useState<{
+    query: string
+    value: string
+  } | null>(null)
   const [caret, setCaret] = useState(initialValue.length)
   /** The draft value this field is in sync with — the last `initialValue`. */
   const synced = useRef(initialValue)
@@ -654,7 +662,7 @@ export function Composer({
     draft.slice(emojiQuery.end).trim() === ''
       ? emojiQuery.query
       : null
-  const packMatches = useImagePackCompletions(
+  const { matches: packMatches, loaded: packsLoaded } = useImagePackCompletions(
     stickers ?? emoji,
     reactionEmojiQuery?.query ??
       stickerQuery ??
@@ -665,6 +673,10 @@ export function Composer({
       ? 'emoticon'
       : 'sticker',
   )
+  const emojiChoiceQuery =
+    emojiQuery === null
+      ? null
+      : `${emojiQuery.start}\0${reactionEmojiQuery !== null}\0${stickerQuery !== null}\0${emojiQuery.query}`
   const packValues = new Set(
     packMatches.map((match) => match.value.toLowerCase()),
   )
@@ -739,8 +751,24 @@ export function Composer({
     roomReferenceMatches[
       Math.min(selectedCommand, roomReferenceMatches.length - 1)
     ]
-  const selectedEmoji =
-    emojiMatches[Math.min(selectedCommand, emojiMatches.length - 1)]
+  // A choice whose suggestion is gone leaves none selected (-1), so that Enter
+  // does not insert another one in its place.
+  const selectedEmojiIndex =
+    emojiChoice !== null && emojiChoice.query === emojiChoiceQuery
+      ? emojiMatches.findIndex((match) => match.value === emojiChoice.value)
+      : 0
+  const selectedEmoji = emojiMatches[selectedEmojiIndex]
+  // The first suggestion is a choice too once the packs are in. Before that it
+  // gives way to theirs, which go above the Unicode ones.
+  const firstEmoji = packsLoaded ? emojiMatches[0]?.value : undefined
+  useEffect(() => {
+    if (firstEmoji === undefined || emojiChoiceQuery === null) return
+    setEmojiChoice((current) =>
+      current?.query === emojiChoiceQuery
+        ? current
+        : { query: emojiChoiceQuery, value: firstEmoji },
+    )
+  }, [emojiChoiceQuery, firstEmoji])
   const exactCommand =
     commandQuery !== null &&
     commandMatches.some((command) => commandMatchesExact(command, commandQuery))
@@ -2054,11 +2082,17 @@ export function Composer({
               ) {
                 event.preventDefault()
                 const count = autocomplete.length
-                setSelectedCommand((current) =>
+                const step = (current: number) =>
                   event.key === 'ArrowDown'
                     ? (current + 1) % count
-                    : (current + count - 1) % count,
-                )
+                    : (Math.max(current, 0) + count - 1) % count
+                if (autocomplete.kind !== 'emoji') setSelectedCommand(step)
+                else if (emojiChoiceQuery !== null) {
+                  setEmojiChoice({
+                    query: emojiChoiceQuery,
+                    value: emojiMatches[step(selectedEmojiIndex)].value,
+                  })
+                }
               } else if (autocompleteOpen && event.key === 'Tab') {
                 event.preventDefault()
                 completeAutocomplete()

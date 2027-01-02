@@ -1738,6 +1738,7 @@ function ShellChrome() {
               <Route path="/settings/general" component={SettingsPage} />
               <Route path="/settings/accounts" component={SettingsPage} />
               <Route path="/settings/notifications" component={SettingsPage} />
+              <Route path="/settings/emoji" component={SettingsPage} />
               <Route path="/settings/advanced" component={SettingsPage} />
               <Route path="/pending-shares" component={PendingSharesPage} />
               <Route path="/licenses" component={LicensesPage} />

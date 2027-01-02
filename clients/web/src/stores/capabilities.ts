@@ -43,6 +43,11 @@ export interface ServerCapabilities extends MediaSendSupport {
    * voting, as `false` does, but only `false` is reported as unsupported.
    */
   polls: ReadonlySignal<boolean | null>
+  /**
+   * Whether packs can be listed, switched and edited (ADR 0156). `null` (not
+   * known) offers none of it, as `false` does.
+   */
+  imagePackManagement: ReadonlySignal<boolean | null>
   /** Ask, unless the answer is known or already being asked. */
   refresh(): void
   /**
@@ -63,6 +68,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
   const sendMediaThumbnails = signal<boolean | null>(null)
   const messageSendReceipts = signal<boolean | null>(null)
   const polls = signal<boolean | null>(null)
+  const imagePackManagement = signal<boolean | null>(null)
   /** Bumped by `reset`, so an answer from before it is dropped. */
   let generation = 0
   let asking = false
@@ -72,6 +78,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     thumbnails: boolean,
     receipts: boolean,
     sendsPolls: boolean,
+    managesPacks: boolean,
   ) {
     batch(() => {
       editUrlPreviews.value = edit
@@ -79,6 +86,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
       sendMediaThumbnails.value = thumbnails
       messageSendReceipts.value = receipts
       polls.value = sendsPolls
+      imagePackManagement.value = managesPacks
     })
   }
   function ask() {
@@ -97,9 +105,10 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
               data.data.send_media_thumbnails === true,
               data.data.message_send_receipts === true,
               data.data.polls === true,
+              data.data.image_pack_management === true,
             )
           else if (response.status === 404)
-            answer(false, LEGACY_UPLOAD_KINDS, false, false, false)
+            answer(false, LEGACY_UPLOAD_KINDS, false, false, false, false)
           // Any other failure is not an answer: what is known stands, and
           // an edit opened with nothing known asks again.
         },
@@ -115,6 +124,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     sendMediaThumbnails,
     messageSendReceipts,
     polls,
+    imagePackManagement,
     refresh() {
       // All flags are set together, so one stands for the answer.
       if (editUrlPreviews.peek() === null) ask()
@@ -131,6 +141,8 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
         if (messageSendReceipts.peek() !== null)
           messageSendReceipts.value = null
         if (polls.peek() !== null) polls.value = null
+        if (imagePackManagement.peek() !== null)
+          imagePackManagement.value = null
       })
     },
   }

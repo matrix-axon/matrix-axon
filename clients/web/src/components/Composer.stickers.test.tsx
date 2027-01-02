@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/preact'
+import { signal } from '@preact/signals'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
@@ -460,3 +461,93 @@ it.each([':smile:', ':+1:'])(
     expect(screen.queryByRole('alert')).toBeNull()
   },
 )
+
+/** A composer with `:za` typed, and a way to change the packs under it. */
+async function suggestions(names: string[]) {
+  const served = { names }
+  server.use(
+    http.get(PACKS, () =>
+      HttpResponse.json({
+        data: {
+          packs: [
+            {
+              ...pack(null),
+              images: served.names.map((shortcode) => ({
+                ...image,
+                shortcode,
+                url: `mxc://hs/${shortcode}`,
+              })),
+            },
+          ],
+          partial: false,
+        },
+      }),
+    ),
+  )
+  const revision = signal(0)
+  const view = setup({
+    initialValue: '',
+    stickers: {
+      api,
+      accountId: 'account',
+      roomId: '!room:hs',
+      onSelect: vi.fn(),
+      packRevision: () => revision.value,
+    },
+  })
+  fireEvent.input(view.input, { target: { value: ':za' } })
+  const shown = () =>
+    screen.queryAllByRole('option').map((option) => option.textContent)
+  await waitFor(() => expect(shown()).toHaveLength(names.length))
+  return {
+    ...view,
+    selected: () =>
+      screen
+        .queryAllByRole('option')
+        .filter((option) => option.getAttribute('aria-selected') === 'true')
+        .map((option) => /:\w+:/.exec(option.textContent ?? '')?.[0]),
+    async change(next: string[]) {
+      served.names = next
+      act(() => {
+        revision.value += 1
+      })
+      await waitFor(() => expect(shown()).toHaveLength(next.length))
+    },
+  }
+}
+
+it('keeps the chosen suggestion when a pack change moves it', async () => {
+  const view = await suggestions(['zaa', 'zab'])
+  fireEvent.keyDown(view.input, { key: 'ArrowDown' })
+  expect(view.selected()).toEqual([':zab:'])
+  await view.change(['za0', 'zaa', 'zab'])
+  expect(view.selected()).toEqual([':zab:'])
+  fireEvent.keyDown(view.input, { key: 'ArrowUp' })
+  expect(view.selected()).toEqual([':zaa:'])
+})
+
+it('keeps the first suggestion chosen when a pack change puts one above it', async () => {
+  const view = await suggestions(['zaa', 'zab'])
+  expect(view.selected()).toEqual([':zaa:'])
+  await view.change(['za0', 'zaa', 'zab'])
+  expect(view.selected()).toEqual([':zaa:'])
+  fireEvent.keyDown(view.input, { key: 'Enter' })
+  expect(view.input.value).toBe(':zaa: ')
+})
+
+it('chooses no other suggestion when the chosen one goes away', async () => {
+  const view = await suggestions(['zaa', 'zab', 'zac'])
+  fireEvent.keyDown(view.input, { key: 'ArrowDown' })
+  await view.change(['zaa', 'zac'])
+  expect(view.selected()).toEqual([])
+  expect(view.input.getAttribute('aria-activedescendant')).toBeNull()
+  // Enter neither inserts another one nor sends the half-typed name.
+  fireEvent.keyDown(view.input, { key: 'Enter' })
+  expect(view.input.value).toBe(':za')
+  expect(view.onSubmit).not.toHaveBeenCalled()
+  fireEvent.keyDown(view.input, { key: 'ArrowDown' })
+  expect(view.selected()).toEqual([':zaa:'])
+  // Typing on starts again from the first.
+  fireEvent.input(view.input, { target: { value: ':zac' } })
+  await waitFor(() => expect(view.selected()).toEqual([':zac:']))
+})

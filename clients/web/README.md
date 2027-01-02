@@ -344,6 +344,16 @@ On a phone, expand **Security & recovery** for verification, megolm backup, Matr
 When several Matrix accounts are signed in, **Default account** on Settings → Accounts sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
 **Automatic** uses the first signed-in account.
 
+### Manage emoji and sticker packs
+
+**Settings → Emoji & stickers** lists each signed-in account's own packs, then the packs of its rooms.
+With several accounts, press an account's name to show or hide its packs.
+Check a pack under **Use in all rooms** to have it in the pickers and completions of every room, not only its own, or check **All packs** to do that for every pack listed.
+The choice is saved to the Matrix account, so it applies on its other devices too.
+An enabled pack that was deleted, or whose room you left, is listed under **Packs that are gone**, where you can remove it.
+Rooms that only hold packs are hidden from the room list, so this page is where you leave one that belongs to someone else.
+The page needs an Axon server that reports `image_pack_management`, and is not offered otherwise ([ADR 0156](../../docs/adr/0156-image-pack-management.md)).
+
 ### Set up or reset Matrix encryption recovery
 
 On **Settings → Accounts**, use **Set up encryption recovery** to create signing keys and a recovery key for a Matrix account.

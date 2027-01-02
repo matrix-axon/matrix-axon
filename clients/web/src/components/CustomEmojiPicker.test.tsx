@@ -60,6 +60,11 @@ function setup(signedIn = true) {
   })
   const reconnects = signal(0)
   services.live = { ...services.live, reconnects }
+  const revision = signal(0)
+  services.imagePacks = {
+    ...services.imagePacks,
+    revision: () => revision.value,
+  }
   // Test media ownership without relying on jsdom decoding image bytes.
   const release = vi.fn()
   vi.spyOn(services.media, 'acquire').mockResolvedValue({
@@ -80,7 +85,7 @@ function setup(signedIn = true) {
       />
     </ServicesContext.Provider>,
   )
-  return { ...view, services, reconnects, release, onReact }
+  return { ...view, services, reconnects, revision, release, onReact }
 }
 
 it('groups packs, filters names, sends the selected identity and releases previews', async () => {
@@ -244,4 +249,34 @@ it('normalizes names and omits non-token names only for inline insertion', async
   expect(view.onReact).toHaveBeenCalledWith(
     expect.objectContaining({ shortcode: 'party' }),
   )
+})
+
+it("loads again when the account's packs change, without losing its place", async () => {
+  let name = 'wave'
+  const held: Array<Promise<void>> = []
+  let calls = 0
+  server.use(
+    http.get(PATH, async () => {
+      calls += 1
+      const body = data(name)
+      await held[0]
+      return HttpResponse.json(body)
+    }),
+  )
+  const view = setup()
+  const old = (
+    await view.findAllByRole('button', { name: 'React with :wave:' })
+  )[0]
+  old.focus()
+  name = 'bye'
+  let release!: () => void
+  held.push(new Promise((resolve) => (release = resolve)))
+  act(() => {
+    view.revision.value = 1
+  })
+  await waitFor(() => expect(calls).toBe(2))
+  expect(document.activeElement).toBe(old)
+  release()
+  await view.findAllByRole('button', { name: 'React with :bye:' })
+  expect(view.queryByRole('button', { name: 'React with :wave:' })).toBeNull()
 })

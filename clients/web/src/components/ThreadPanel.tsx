@@ -228,7 +228,9 @@ export function ThreadPanel({
     platform,
     polls,
     newPolls,
+    imagePacks,
   } = useServices()
+  const packRevision = () => imagePacks.revision(accountId)
   const readResumes = readActivity.resumes.value
   const location = useLocation()
   const { notificationRecovery } = useShellActions()
@@ -1095,7 +1097,7 @@ export function ThreadPanel({
         mentionCompletions={mentionCompletions}
         roomReferenceCompletions={roomReferenceCompletions}
         emojiCompletions={emojiCompletions}
-        emoji={{ api, accountId, roomId }}
+        emoji={{ api, accountId, roomId, packRevision }}
         onCommand={
           onCommand === undefined
             ? undefined
@@ -1119,6 +1121,7 @@ export function ThreadPanel({
                 api,
                 accountId,
                 roomId,
+                packRevision,
                 onSelect: (image) => {
                   const replyTo =
                     action?.kind === 'reply' ? action.event.event_id : undefined

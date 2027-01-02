@@ -16,6 +16,7 @@ import {
 import { awaitingFirstAccount } from '../../stores/accounts'
 import { AccountsPage } from './AccountsPage'
 import { AdvancedPage } from './AdvancedPage'
+import { EmojiPage } from './EmojiPage'
 import { GeneralPage } from './GeneralPage'
 import { NotificationsPage } from './NotificationsPage'
 import {
@@ -30,16 +31,17 @@ const PAGES: Record<SettingsPageId, () => preact.JSX.Element> = {
   general: GeneralPage,
   accounts: AccountsPage,
   notifications: NotificationsPage,
+  emoji: EmojiPage,
   advanced: AdvancedPage,
 }
 
 /**
- * Settings, at `/settings` and each of its four pages (ADR 0148).
+ * Settings, at `/settings` and each of its pages (ADR 0148).
  *
  * - Two-pane layout: a tab row across the top of the pane. `/settings` shows
  *   General without rewriting the URL, so widening a window on the phone menu
  *   does not add a history entry.
- * - Single-pane layout: `/settings` is a menu of the four pages, and each page
+ * - Single-pane layout: `/settings` is a menu of the pages, and each page
  *   has a link back to it. A page is stacked over the menu: each is one screen
  *   tall and scrolls itself, the way `main` does over the room list, so a back
  *   swipe moves a screen-sized pane and reveals the menu it lands on. Sliding

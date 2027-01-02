@@ -244,7 +244,48 @@ describe('Settings pages (ADR 0148)', () => {
     ).toEqual(['Notifications', 'Matrix account notifications', 'App icon'])
   })
 
-  it('offers a menu of the four pages at /settings on a phone', () => {
+  it('offers Emoji & stickers once the server says it can manage packs', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/capabilities`, () =>
+        HttpResponse.json({ data: { image_pack_management: true } }),
+      ),
+    )
+    const services = testServices()
+    const { getByRole, findByRole, unmount } = settingsAt(
+      '/settings/general',
+      services,
+    )
+    const labels = () =>
+      within(getByRole('navigation', { name: 'Settings' }))
+        .getAllByRole('link')
+        .map((link) => link.textContent)
+    expect(labels()).not.toContain('Emoji & stickers')
+    services.capabilities.refresh()
+    const link = await findByRole('link', { name: 'Emoji & stickers' })
+    expect(link.getAttribute('href')).toBe('/settings/emoji')
+    expect(labels()).toEqual([
+      'General',
+      'Accounts',
+      'Notifications',
+      'Emoji & stickers',
+      'Advanced',
+    ])
+    unmount()
+
+    asSinglePane()
+    const menu = within(
+      settingsAt('/settings', services).getByRole('navigation', {
+        name: 'Settings',
+      }),
+    )
+    const entry = menu.getByRole('link', { name: 'Emoji & stickers' })
+    expect(
+      document.getElementById(entry.getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('Custom emoji and sticker packs')
+  })
+
+  it('offers a menu of the pages at /settings on a phone', () => {
     asSinglePane()
     const { getByRole, queryByRole } = settingsAt('/settings', testServices())
 

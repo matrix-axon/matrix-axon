@@ -167,6 +167,7 @@ export interface RoomDisplayNameChange {
  * - `space_graph` and `space_browse`: account-wide sidebar reads
  * - `discovery`: `GET …/discovery` (the frame's room is the unjoined room)
  * - `pinned`: `GET …/pinned`
+ * - `image_packs`: every pack read of the account, whichever room is named
  */
 export type RoomDetailSource =
   | 'metadata'
@@ -179,6 +180,7 @@ export type RoomDetailSource =
   | 'space_browse'
   | 'discovery'
   | 'pinned'
+  | 'image_packs'
 
 const ROOM_DETAIL_SOURCES: ReadonlySet<string> = new Set<RoomDetailSource>([
   'metadata',
@@ -191,6 +193,7 @@ const ROOM_DETAIL_SOURCES: ReadonlySet<string> = new Set<RoomDetailSource>([
   'space_browse',
   'discovery',
   'pinned',
+  'image_packs',
 ])
 
 /**

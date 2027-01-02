@@ -1719,7 +1719,7 @@ h2 {
   text-align: start;
 }
 
-.account-section-toggle > span {
+.account-section-toggle > span:last-child {
   flex: none;
   inline-size: 0.45rem;
   block-size: 0.45rem;
@@ -1730,7 +1730,7 @@ h2 {
   transform: rotate(-45deg);
 }
 
-.account-section-toggle[aria-expanded='true'] > span {
+.account-section-toggle[aria-expanded='true'] > span:last-child {
   transform: rotate(45deg);
 }
 
@@ -7213,6 +7213,144 @@ input[type='checkbox'] {
    its text, so a save does not move what is below it. It is also the space
    above the next account's divider. */
 .notification-defaults-status {
+  min-height: 1.5em;
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* Settings → Emoji & stickers: a table of packs for each Matrix account. */
+.image-packs:focus {
+  outline: none;
+}
+
+.image-packs-account {
+  border-block-end: 1px solid var(--border);
+}
+
+.image-packs-account > h3 {
+  margin: 0;
+}
+
+.image-packs-account-name {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.image-packs-account-name > .muted {
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.image-packs :is(h3, h4) {
+  margin: 1rem 0 0.35rem;
+  font-size: 1rem;
+}
+
+/* Fixed, so that the checkboxes line up whatever the names are, and a long
+   name wraps rather than push them off a phone's screen. */
+.image-pack-table {
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.image-pack-table th {
+  font-weight: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.image-pack-table :is(th, td) {
+  padding: 0.3rem 0;
+  vertical-align: middle;
+}
+
+.image-pack-table thead th {
+  vertical-align: bottom;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.25;
+}
+
+.image-pack-table thead th:last-child {
+  inline-size: 5rem;
+  text-align: center;
+}
+
+.image-pack-table td:last-child:not([colspan]) {
+  text-align: center;
+}
+
+.image-pack-table .image-pack-group > th {
+  padding-top: 0.9rem;
+  font-weight: 600;
+}
+
+.image-pack-group > th > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.image-pack-group button,
+.image-packs-gone button {
+  flex: none;
+}
+
+.image-pack {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.image-pack > .room-avatar {
+  flex: none;
+}
+
+.image-pack-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.image-pack-text > .muted {
+  font-size: 0.85rem;
+}
+
+.image-pack-text > .error {
+  margin: 0.25rem 0 0;
+}
+
+.image-pack-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 2.75rem;
+  min-block-size: 2.75rem;
+}
+
+.image-packs-gone {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.image-packs-gone > li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* Always rendered, like `.notification-defaults-status`. */
+.image-packs-status {
   min-height: 1.5em;
   margin: 0;
   line-height: 1.5;

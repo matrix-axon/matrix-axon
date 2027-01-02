@@ -306,8 +306,10 @@ export function RoomPage() {
     attachments: staging,
     linkPreviews: linkPreviewCache,
     capabilities,
+    imagePacks,
     platform,
   } = useServices()
+  const packRevision = () => imagePacks.revision(accountId)
   const readResumes = readActivity.resumes.value
   // Warm across room switches rather than rebuilt per mount (ADR 0085 phase
   // 1). The store may therefore arrive already populated. The cache kept
@@ -3087,7 +3089,7 @@ export function RoomPage() {
             mentionCompletions={mentionCompletions}
             roomReferenceCompletions={roomReferenceCompletions}
             emojiCompletions={emojiCompletions}
-            emoji={{ api, accountId, roomId }}
+            emoji={{ api, accountId, roomId, packRevision }}
             stickers={
               action?.kind === 'edit'
                 ? undefined
@@ -3095,6 +3097,7 @@ export function RoomPage() {
                     api,
                     accountId,
                     roomId,
+                    packRevision,
                     onSelect: (image) => {
                       const replyTo =
                         action?.kind === 'reply'
