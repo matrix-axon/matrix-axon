@@ -958,6 +958,45 @@ describe('SettingsPage', () => {
       expect(sent).toEqual([])
     })
 
+    it('does not ask about a hidden pack room with an unread thread (ADR 0156)', async () => {
+      const sent = unreadRooms(() => HttpResponse.json({ data: [] }))
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              {
+                ...ref,
+                account_user_id: '@me:hs',
+                room_type: 'com.beeper.image_pack',
+                name: 'Packs',
+                last_activity_ts: 200,
+              },
+            ],
+          }),
+        ),
+      )
+      const services = testServices()
+      services.threadUnread.recordLiveEvent(
+        {
+          ...ref,
+          event_id: '$reply',
+          sender: '@alice:hs',
+          origin_ts: 200,
+          relates_to: { rel_type: 'm.thread', event_id: '$root' },
+        } as unknown as Parameters<
+          typeof services.threadUnread.recordLiveEvent
+        >[0],
+        { roomTitle: 'Packs' },
+      )
+      const { findByRole, findByText } = settingsAt(
+        '/settings/general',
+        services,
+      )
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      expect(await findByText('You have no unread rooms.')).toBeTruthy()
+      expect(sent).toEqual([])
+    })
+
     it('includes an unread space, which the app icon badge counts', async () => {
       const sent = unreadRooms(() =>
         HttpResponse.json({ data: [{ ...ref, event_id: '$latest' }] }),

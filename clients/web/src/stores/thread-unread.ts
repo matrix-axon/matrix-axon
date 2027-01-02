@@ -26,7 +26,14 @@ export interface ThreadUnreadEntry {
 }
 
 export interface ThreadUnreadStore {
+  /**
+   * Every unread thread, those in hidden image pack rooms included: an open
+   * room holds its read receipt back for its own unread threads, listed or not.
+   */
   entries: ReadonlySignal<readonly ThreadUnreadEntry[]>
+  /** The unread threads to show outside their room (ADR 0156 § 2). */
+  listedEntries: ReadonlySignal<readonly ThreadUnreadEntry[]>
+  /** How many `listedEntries` there are. */
   count: ReadonlySignal<number>
   isUnread(accountId: string, roomId: string, rootEventId: string): boolean
   /**
@@ -122,10 +129,26 @@ function sameEntry(
  */
 const RECONCILE_RECENCY_MS = 14 * 24 * 60 * 60_000
 
+/**
+ * `isHiddenRoom` is `RoomsStore.isHiddenRoom`. It is asked when the list is
+ * read, not when a thread is recorded: a reply can arrive before the row that
+ * says what its room is.
+ */
 export function createThreadUnreadStore(
   now: () => number = () => Date.now(),
+  isHiddenRoom: (accountId: string, roomId: string) => boolean = () => false,
 ): ThreadUnreadStore {
   const byKey = signal<ReadonlyMap<string, ThreadUnreadEntry>>(new Map())
+  const entries = computed(() => sortedEntries(byKey.value))
+  const listedEntries = computed(() => {
+    const hidden = (entry: ThreadUnreadEntry) =>
+      isHiddenRoom(entry.accountId, entry.roomId)
+    // The same array when nothing is hidden: the room list changes with every
+    // message, and that must not re-render the open panel.
+    return entries.value.some(hidden)
+      ? entries.value.filter((entry) => !hidden(entry))
+      : entries.value
+  })
 
   let lastRoomKeys: ReadonlySet<string> = new Set()
   const roomKeys = computed(() => {
@@ -176,8 +199,9 @@ export function createThreadUnreadStore(
   }
 
   return {
-    entries: computed(() => sortedEntries(byKey.value)),
-    count: computed(() => byKey.value.size),
+    entries,
+    listedEntries,
+    count: computed(() => listedEntries.value.length),
     roomKeys,
 
     isUnread(accountId, roomId, rootEventId) {

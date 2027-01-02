@@ -373,7 +373,7 @@ export function RoomSettings() {
     }
     // Spaces too, which the room list leaves out: an unread space counts toward
     // the app icon badge, and has no row there to clear it from.
-    const unread = rooms.rooms.peek().filter(markRead.isUnread)
+    const unread = rooms.listedRooms.peek().filter(markRead.isUnread)
     if (unread.length === 0) {
       setMessage({ text: 'You have no unread rooms.', failed: false })
       return

@@ -2173,6 +2173,13 @@ describe('createRoomsStore', () => {
         NAMED.room_id,
         SPACE.room_id,
       ])
+      expect(
+        store.rooms.value
+          .filter((room) => store.isHiddenRoom(ACCOUNT, room.room_id))
+          .map((room) => room.room_id),
+      ).toEqual([PACKS.room_id])
+      // The same room in another account is that account's own row.
+      expect(store.isHiddenRoom('other', PACKS.room_id)).toBe(false)
     })
 
     it('lists the same array when there is nothing to hide', async () => {

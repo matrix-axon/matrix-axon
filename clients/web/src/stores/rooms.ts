@@ -140,6 +140,11 @@ export interface RoomsStore {
    * counts in this store either, so no total includes them.
    */
   listedRooms: ReadonlySignal<RoomDto[]>
+  /**
+   * Whether a joined room is one `listedRooms` leaves out. Reactive, and
+   * `false` until the room's row arrives to say what it is.
+   */
+  isHiddenRoom(accountId: string, roomId: string): boolean
   /** Rooms whose server-derived notification count is nonzero. */
   unreadKeys: ReadonlySignal<ReadonlySet<string>>
   /**
@@ -3069,6 +3074,13 @@ export function createRoomsStore(
   return {
     rooms: computed(() => rooms.value),
     listedRooms,
+    isHiddenRoom: (accountId, roomId) =>
+      rooms.value.some(
+        (room) =>
+          isPackRoom(room) &&
+          room.account_id === accountId &&
+          room.room_id === roomId,
+      ),
     unreadKeys: computed(() => unreadKeys.value),
     activityKeys: computed(() => activityKeys.value),
     unreadTotal: computed(() => unreadTotal.value),

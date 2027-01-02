@@ -158,6 +158,8 @@ function renderRoom(
     /** `?thread=` / `?event=` on the room URL. */
     query?: string
     threads?: ThreadSummary[]
+    /** The room's `room_type`; an ordinary room has none. */
+    roomType?: string
     /** Hang the room timeline read, so the room's slice never arrives. */
     timelinePending?: boolean
     /** Replies the thread endpoint serves, newest first. */
@@ -250,6 +252,7 @@ function renderRoom(
             account_user_id: '@me:hs',
             room_id: ROOM,
             name: 'Ops',
+            room_type: options.roomType ?? null,
             topic: null,
             avatar_url: null,
             canonical_alias: null,
@@ -802,6 +805,39 @@ describe('a thread view names the room receipt (ADR 0096)', () => {
     expect(reads).not.toContain(REPLY_2.event_id)
   })
 
+  it.each([
+    { roomType: undefined, listed: 1 },
+    { roomType: 'com.beeper.image_pack', listed: 0 },
+  ])(
+    'lists an unread thread its summary names, unless the room is a pack room ($roomType)',
+    async ({ roomType, listed }) => {
+      // A pack room opened from a link must not raise the Threads badge
+      // (ADR 0156).
+      const { services, findByText } = renderRoom({
+        roomType,
+        threads: [GHOST_THREAD],
+        // A marker of the thread's own: the room's marker alone would age the
+        // reply out of the list.
+        beforeMount: (made) =>
+          made.deviceState.advanceThreadReadMarker(
+            ACCOUNT,
+            ROOM,
+            GHOST_THREAD.root_event_id,
+            '$ghost-seen',
+            T0 - MINUTE,
+          ),
+      })
+      await findByText(`body of ${MAIN.event_id}`)
+      await waitFor(() =>
+        expect(
+          services.threadUnread.entries.value.map((entry) => entry.rootEventId),
+        ).toEqual([GHOST_THREAD.root_event_id]),
+      )
+      await waitFor(() => expect(services.rooms.rooms.value).toHaveLength(1))
+      expect(services.threadUnread.count.value).toBe(listed)
+    },
+  )
+
   it('does not extend before the thread summaries have arrived', async () => {
     // The summaries answer after the receipt debounce would have fired. Until
     // they do, this room might hold any number of unread threads, and a receipt
@@ -1017,28 +1053,38 @@ describe('a thread view names the room receipt (ADR 0096)', () => {
     expect(reads).not.toContain(LATER_MAIN.event_id)
   })
 
-  it('stays below an unread reply that nothing has acknowledged', async () => {
-    // The same thread, already known unread when the page opens, in a room read
-    // only through an event that arrived before the reply. `$main` arrived after
-    // it, so naming `$main` would acknowledge a reply that nobody opened.
-    const { reads, findByText } = renderRoom({
-      threads: [OTHER_THREAD],
-      storedRoomMarker: {
-        event_id: OTHER_ROOT_EVENT.event_id,
-        origin_ts: OTHER_ROOT_EVENT.origin_ts,
-      },
-      beforeMount: (services) =>
-        services.threadUnread.recordLiveEvent(OTHER_REPLY, {
-          roomTitle: 'Ops',
-        }),
-    })
-    await findByText(`body of ${MAIN.event_id}`)
-    await settleReceipts()
+  // A pack room too (ADR 0156): the Threads list leaves its threads out, and its
+  // own receipt still has to stop short of them.
+  it.each([
+    { roomType: undefined, listed: 1 },
+    { roomType: 'com.beeper.image_pack', listed: 0 },
+  ])(
+    'stays below an unread reply that nothing has acknowledged ($roomType)',
+    async ({ roomType, listed }) => {
+      // The same thread, already known unread when the page opens, in a room read
+      // only through an event that arrived before the reply. `$main` arrived after
+      // it, so naming `$main` would acknowledge a reply that nobody opened.
+      const { services, reads, findByText } = renderRoom({
+        roomType,
+        threads: [OTHER_THREAD],
+        storedRoomMarker: {
+          event_id: OTHER_ROOT_EVENT.event_id,
+          origin_ts: OTHER_ROOT_EVENT.origin_ts,
+        },
+        beforeMount: (services) =>
+          services.threadUnread.recordLiveEvent(OTHER_REPLY, {
+            roomTitle: 'Ops',
+          }),
+      })
+      await findByText(`body of ${MAIN.event_id}`)
+      await settleReceipts()
 
-    expect(reads).toContain(OTHER_ROOT_EVENT.event_id)
-    expect(reads).not.toContain(MAIN.event_id)
-    expect(reads).not.toContain(REPLY_2.event_id)
-  })
+      expect(services.threadUnread.count.value).toBe(listed)
+      expect(reads).toContain(OTHER_ROOT_EVENT.event_id)
+      expect(reads).not.toContain(MAIN.event_id)
+      expect(reads).not.toContain(REPLY_2.event_id)
+    },
+  )
 
   it('sends nothing before the room stream itself has loaded', async () => {
     const { reads, findByText } = renderRoom({

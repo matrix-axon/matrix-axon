@@ -104,7 +104,7 @@ import {
   requestPersistentStorage,
   type CacheStore,
 } from './stores/cache-store'
-import { isPackRoom, roomKey, roomTitle } from './stores/room-list'
+import { roomKey, roomTitle } from './stores/room-list'
 import { threadRootId } from './stores/threads'
 import { createRoomListCache } from './stores/room-list-cache'
 import { createTelemetryStore, type TelemetryStore } from './stores/telemetry'
@@ -493,10 +493,6 @@ export function connectLiveThreadUnread(
       room?.account_user_id ??
       null
     if (ownUserId === null) {
-      return
-    }
-    // Axon hides these rooms, so the thread badge would lead nowhere else.
-    if (room !== undefined && isPackRoom(room)) {
       return
     }
     threadUnread.recordLiveEvent(event, {
@@ -2229,7 +2225,7 @@ export function createServices(
     },
   )
   const search = createSearchStore(api)
-  const threadUnread = createThreadUnreadStore()
+  const threadUnread = createThreadUnreadStore(undefined, rooms.isHiddenRoom)
   const ephemeral = createEphemeralStore()
   const ephemeralSender = createEphemeralSender(api)
   // Same-origin by default (the dev/reverse proxy); a cross-origin base is set
