@@ -68,6 +68,6 @@ chrono = { workspace = true }
 # `test-util` pauses the clock so the device-grant poll loop's intervals,
 # clamps, and deadlines are asserted exactly instead of slept through.
 tokio = { workspace = true, features = ["net", "test-util"] }
-tracing-subscriber = { workspace = true, features = ["fmt"] }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 # Room-key export files for the key-arrival tests, removed even on panic.
 tempfile = "3"

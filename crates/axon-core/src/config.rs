@@ -900,7 +900,9 @@ fn default_log_level() -> String {
     // `matrix_sdk::encryption::backups` (not `matrix_sdk_crypto::backups` —
     // verified against the actual log target; an older comment here/in
     // axon.toml.example named the wrong path) is the "couldn't decrypt a room
-    // key we downloaded from backups" warning specifically.
+    // key we downloaded from backups" line specifically. The vendored SDK sums
+    // those up in one warning per room under `matrix_sdk::encryption::backup_import`,
+    // which this filter must keep showing (issue 1781).
     "info,matrix_sdk_crypto=error,matrix_sdk::encryption::backups=error".to_string()
 }
 

@@ -339,7 +339,7 @@ impl TryFrom<ForwardedRoomKeyContent> for ExportedRoomKey {
 mod tests {
     use serde_json::json;
 
-    use super::BackedUpRoomKey;
+    use super::{BackedUpRoomKey, ExportedRoomKey};
 
     #[test]
     fn test_deserialize_backed_up_key() {
@@ -362,5 +362,32 @@ mod tests {
             2,
             "The number of forwarding Curve25519 chains should be two."
         );
+    }
+
+    #[test]
+    fn test_deserialize_room_keys_with_a_null_forwarding_chain() {
+        let data = json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "room_id": "!room:id",
+                "sender_key": "FOvlmz18LLI3k/llCpqRoKT90+gFF8YhuL+v1YBXHlw",
+                "session_id": "/2K+V777vipCxPZ0gpY9qcpz1DYaXwuMRIu0UEP0Wa0",
+                "session_key": "AQAAAAAclzWVMeWBKH+B/WMowa3rb4ma3jEl6n5W4GCs9ue65CruzD3ihX+85pZ9hsV9Bf6fvhjp76WNRajoJYX0UIt7aosjmu0i+H+07hEQ0zqTKpVoSH0ykJ6stAMhdr6Q4uW5crBmdTTBIsqmoWsNJZKKoE2+ldYrZ1lrFeaJbjBIY/9ivle++74qQsT2dIKWPanKc9Q2Gl8LjESLtFBD9Fmt",
+                "sender_claimed_keys": {
+                    "ed25519": "F4P7f1Z0RjbiZMgHk1xBCG3KC4/Ng9PmxLJ4hQ13sHA"
+                },
+                "forwarding_curve25519_key_chain": null
+        });
+
+        let backed_up: BackedUpRoomKey = serde_json::from_value(data.clone())
+            .expect("We should be able to deserialize the backed up room key.");
+        assert!(backed_up.forwarding_curve25519_key_chain.is_empty());
+
+        let exported: ExportedRoomKey = serde_json::from_value(data.clone())
+            .expect("We should be able to deserialize the exported room key.");
+        assert!(exported.forwarding_curve25519_key_chain.is_empty());
+
+        let mut wrong_type = data;
+        wrong_type["forwarding_curve25519_key_chain"] = json!("not a list");
+        assert!(serde_json::from_value::<BackedUpRoomKey>(wrong_type).is_err());
     }
 }

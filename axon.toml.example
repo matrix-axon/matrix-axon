@@ -97,6 +97,9 @@ idle_transaction_secs = 30
 # backup-downloaded room key that doesn't decrypt) at info/warn, which floods
 # local dev. Add `,matrix_sdk_crypto=debug` (or similar) here if you're
 # debugging decryption/backup issues and want that detail back.
+# Room keys in the backup that could not be read are still reported, in one
+# warning per room from `matrix_sdk::encryption::backup_import`. To see each
+# key's session ID and kind of error, set `matrix_sdk::encryption::backups=debug`.
 level = "info,matrix_sdk_crypto=error,matrix_sdk::encryption::backups=error"
 
 [sync]

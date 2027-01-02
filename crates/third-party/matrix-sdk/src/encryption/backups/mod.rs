@@ -28,7 +28,7 @@ use futures_util::StreamExt;
 use matrix_sdk_base::crypto::types::events::room::encrypted::EncryptedEvent;
 use matrix_sdk_base::crypto::{
     OlmMachine, RoomKeyImportResult,
-    backups::MegolmV1BackupKey,
+    backups::{DecryptionError, MegolmV1BackupKey},
     store::types::BackupDecryptionKey,
     types::{RoomKeyBackupInfo, requests::KeysBackupRequest},
 };
@@ -52,7 +52,7 @@ use ruma::{
     serde::Raw,
 };
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
-use tracing::{Span, error, info, instrument, trace, warn};
+use tracing::{Span, debug, error, info, instrument, trace, warn};
 
 pub mod futures;
 pub(crate) mod types;
@@ -563,14 +563,21 @@ impl Backups {
         let mut decrypted_room_keys: Vec<_> = Vec::new();
 
         for (room_id, room_keys) in backed_up_keys.rooms {
+            let total = room_keys.sessions.len();
+            let mut skipped = 0_usize;
+            let mut first_error = None;
+
             for (session_id, room_key) in room_keys.sessions {
                 let room_key = match room_key.deserialize() {
                     Ok(k) => k,
                     Err(e) => {
-                        warn!(
+                        debug!(
                             "Couldn't deserialize a room key we downloaded from backups, session \
-                             ID: {session_id}, error: {e:?}"
+                             ID: {session_id}, error: {}",
+                            describe_json_error(&e)
                         );
+                        skipped += 1;
+                        first_error.get_or_insert_with(|| describe_json_error(&e));
                         continue;
                     }
                 };
@@ -579,10 +586,13 @@ impl Backups {
                     match backup_decryption_key.decrypt_session_data(room_key.session_data) {
                         Ok(k) => k,
                         Err(e) => {
-                            warn!(
+                            debug!(
                                 "Couldn't decrypt a room key we downloaded from backups, session \
-                                 ID: {session_id}, error: {e:?}"
+                                 ID: {session_id}, error: {}",
+                                describe_decryption_error(&e)
                             );
+                            skipped += 1;
+                            first_error.get_or_insert_with(|| describe_decryption_error(&e));
                             continue;
                         }
                     };
@@ -592,6 +602,35 @@ impl Backups {
                     session_id,
                     room_key,
                 ));
+            }
+
+            if let Some(first_error) = first_error {
+                let newly_reported = self
+                    .client
+                    .inner
+                    .e2ee
+                    .backup_state
+                    .rooms_with_skipped_keys
+                    .write()
+                    .unwrap()
+                    .insert(room_id.clone());
+
+                // Keys are also downloaded one at a time, as messages fail to
+                // decrypt. Warning about each of those would repeat this once
+                // per key.
+                if total > 1 || newly_reported {
+                    // A target of its own, so that a filter that mutes this
+                    // module doesn't hide that messages will stay
+                    // undecryptable.
+                    warn!(
+                        target: "matrix_sdk::encryption::backup_import",
+                        %room_id,
+                        skipped,
+                        total,
+                        first_error,
+                        "Skipped room keys from the backup that couldn't be read"
+                    );
+                }
             }
         }
 
@@ -1107,6 +1146,30 @@ impl<T: Into<Error>> From<T> for EnableBackupError {
     fn from(value: T) -> Self {
         Self::Error(value.into())
     }
+}
+
+/// Describe, for the log, why a room key from the backup couldn't be read.
+///
+/// Don't log the error itself: see [`describe_json_error`].
+fn describe_decryption_error(error: &DecryptionError) -> String {
+    match error {
+        DecryptionError::Encryption(_) => "the data couldn't be decrypted".to_owned(),
+        DecryptionError::Decoding(_) => "the encrypted data is malformed".to_owned(),
+        DecryptionError::Json(error) => describe_json_error(error),
+    }
+}
+
+/// Describe a JSON error without its message.
+///
+/// The message can quote any string from the JSON, and the JSON of a decrypted
+/// backup entry contains the room key.
+fn describe_json_error(error: &serde_json::Error) -> String {
+    format!(
+        "{:?} error in the JSON at line {} column {}",
+        error.classify(),
+        error.line(),
+        error.column()
+    )
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

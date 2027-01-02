@@ -1,0 +1,66 @@
+diff --git a/src/olm/group_sessions/mod.rs b/src/olm/group_sessions/mod.rs
+index e6eabac1c8..ce576c0802 100644
+--- a/src/olm/group_sessions/mod.rs
++++ b/src/olm/group_sessions/mod.rs
+@@ -339,7 +339,7 @@ mod tests {
+ mod tests {
+     use serde_json::json;
+ 
+-    use super::BackedUpRoomKey;
++    use super::{BackedUpRoomKey, ExportedRoomKey};
+ 
+     #[test]
+     fn test_deserialize_backed_up_key() {
+@@ -363,4 +363,31 @@ fn test_deserialize_backed_up_key() {
+             "The number of forwarding Curve25519 chains should be two."
+         );
+     }
++
++    #[test]
++    fn test_deserialize_room_keys_with_a_null_forwarding_chain() {
++        let data = json!({
++                "algorithm": "m.megolm.v1.aes-sha2",
++                "room_id": "!room:id",
++                "sender_key": "FOvlmz18LLI3k/llCpqRoKT90+gFF8YhuL+v1YBXHlw",
++                "session_id": "/2K+V777vipCxPZ0gpY9qcpz1DYaXwuMRIu0UEP0Wa0",
++                "session_key": "AQAAAAAclzWVMeWBKH+B/WMowa3rb4ma3jEl6n5W4GCs9ue65CruzD3ihX+85pZ9hsV9Bf6fvhjp76WNRajoJYX0UIt7aosjmu0i+H+07hEQ0zqTKpVoSH0ykJ6stAMhdr6Q4uW5crBmdTTBIsqmoWsNJZKKoE2+ldYrZ1lrFeaJbjBIY/9ivle++74qQsT2dIKWPanKc9Q2Gl8LjESLtFBD9Fmt",
++                "sender_claimed_keys": {
++                    "ed25519": "F4P7f1Z0RjbiZMgHk1xBCG3KC4/Ng9PmxLJ4hQ13sHA"
++                },
++                "forwarding_curve25519_key_chain": null
++        });
++
++        let backed_up: BackedUpRoomKey = serde_json::from_value(data.clone())
++            .expect("We should be able to deserialize the backed up room key.");
++        assert!(backed_up.forwarding_curve25519_key_chain.is_empty());
++
++        let exported: ExportedRoomKey = serde_json::from_value(data.clone())
++            .expect("We should be able to deserialize the exported room key.");
++        assert!(exported.forwarding_curve25519_key_chain.is_empty());
++
++        let mut wrong_type = data;
++        wrong_type["forwarding_curve25519_key_chain"] = json!("not a list");
++        assert!(serde_json::from_value::<BackedUpRoomKey>(wrong_type).is_err());
++    }
+ }
+diff --git a/src/types/mod.rs b/src/types/mod.rs
+index 1a677da940..b90f435923 100644
+--- a/src/types/mod.rs
++++ b/src/types/mod.rs
+@@ -312,11 +312,15 @@ fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+ from_base64!(Ed25519PublicKey, deserialize_ed25519_key);
+ to_base64!(Ed25519PublicKey, serialize_ed25519_key);
+ 
++/// Deserialize a list of Curve25519 keys, reading `null` as an empty list.
++///
++/// Some clients wrote `null` for an empty forwarding chain into their key
++/// backups.
+ pub(crate) fn deserialize_curve_key_vec<'de, D>(de: D) -> Result<Vec<Curve25519PublicKey>, D::Error>
+ where
+     D: Deserializer<'de>,
+ {
+-    let keys: Vec<String> = Deserialize::deserialize(de)?;
++    let keys = Option::<Vec<String>>::deserialize(de)?.unwrap_or_default();
+     let keys: Result<Vec<Curve25519PublicKey>, KeyError> =
+         keys.iter().map(|k| Curve25519PublicKey::from_base64(k)).collect();
+ 

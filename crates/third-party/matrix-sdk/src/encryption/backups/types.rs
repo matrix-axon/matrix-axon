@@ -13,11 +13,13 @@
 // limitations under the License.
 
 use std::{
+    collections::BTreeSet,
     sync::{Arc, RwLock},
     time::Duration,
 };
 
 use matrix_sdk_base::crypto::{RoomKeyImportResult, store::types::RoomKeyCounts};
+use ruma::OwnedRoomId;
 use tokio::sync::broadcast;
 
 use crate::utils::ChannelObservable;
@@ -60,6 +62,10 @@ pub(crate) struct BackupClientState {
     /// otherwise. This value is not always up-to-date: if the backup status on
     /// the server was changed by some other client, we will have a old value.
     pub(super) backup_exists_on_server: RwLock<Option<bool>>,
+
+    /// The rooms for which we have already warned about room keys in the
+    /// backup that couldn't be read.
+    pub(super) rooms_with_skipped_keys: RwLock<BTreeSet<OwnedRoomId>>,
 }
 
 impl BackupClientState {
@@ -94,6 +100,7 @@ impl Default for BackupClientState {
             global_state: Default::default(),
             room_keys_broadcaster: broadcast::Sender::new(100),
             backup_exists_on_server: RwLock::new(None),
+            rooms_with_skipped_keys: Default::default(),
         }
     }
 }
