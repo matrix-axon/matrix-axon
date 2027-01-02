@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use axon_api::{
     ClaimedUpload, SendThumbnail, StageUploadError, StageUploadRequest, StagedUpload,
-    StagedUploadService, UploadLimitProvider, UploadStream,
+    StagedUploadService, UploadLimitProvider, UploadStream, MAX_PACK_IMAGE_BYTES,
 };
+use axon_core::image_pack::edit::PackUpload;
 use axon_core::MediaConfig;
 use axon_store::{AccountState, MediaUploadKind, NewMediaUpload, Store};
 use chrono::{TimeDelta, Utc};
@@ -158,6 +159,10 @@ pub struct FilesystemStagedUploads {
     budget_rebuild: tokio::sync::Mutex<()>,
     concurrent_uploads: Arc<Semaphore>,
     recovery_reads: Arc<Semaphore>,
+    /// One pack image is read and decoded at a time, since decoding can take
+    /// tens of megabytes. The file itself stays in memory until it has been
+    /// uploaded, which this does not bound.
+    pack_images: Arc<Semaphore>,
     /// `config.max_concurrent_uploads`, kept alongside the semaphore purely for
     /// logging context — `Semaphore` doesn't expose its original capacity.
     concurrent_uploads_total: usize,
@@ -351,6 +356,7 @@ impl FilesystemStagedUploads {
             ttl: Duration::from_secs(config.staged_upload_ttl_secs),
             budget: StagingBudget::new(config.staged_upload_budget()?),
             budget_rebuild: tokio::sync::Mutex::new(()),
+            pack_images: Arc::new(Semaphore::new(1)),
             concurrent_uploads: Arc::new(Semaphore::new(config.max_concurrent_uploads)),
             recovery_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_PREVIEW_RECOVERY)),
             concurrent_uploads_total: config.max_concurrent_uploads,
@@ -817,6 +823,40 @@ impl StagedUploadService for FilesystemStagedUploads {
         }
         result
     }
+
+    async fn claim_pack_image(
+        &self,
+        account_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<PackUpload, StageUploadError> {
+        let permit = tokio::time::timeout(
+            self.upload_timeout,
+            self.pack_images.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| StageUploadError::Timeout("pack image check timed out".into()))?
+        .map_err(|_| StageUploadError::Internal("pack image check closed".into()))?;
+        let cap = self.upload_cap(account_id).min(MAX_PACK_IMAGE_BYTES);
+        let upload = self.claim_bounded(account_id, upload_id, cap).await?;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::pack_image::check_pack_image(upload.bytes)
+        })
+        .await
+        .map_err(|_| StageUploadError::Internal("pack image check failed".into()))
+        .and_then(|image| image);
+        if result.is_err()
+            && self
+                .store
+                .release_sending_media_upload(account_id, upload_id)
+                .await
+                .is_err()
+        {
+            tracing::warn!(%account_id, %upload_id, "failed to release a refused pack image");
+        }
+        result
+    }
+
     async fn claim_send_thumbnail(
         &self,
         account_id: Uuid,
@@ -1708,6 +1748,56 @@ mod tests {
         let mut truncated = preview_png();
         truncated.truncate(40);
         assert!(super::validate_preview_image(preview_upload(truncated)).is_err());
+    }
+
+    /// A phone's portrait photo is stored on its side, and is shown upright.
+    #[test]
+    fn a_turned_pack_image_is_measured_as_shown() {
+        let image = crate::pack_image::check_pack_image(sideways_jpeg()).unwrap();
+        assert_eq!((image.width, image.height), (20, 40));
+    }
+
+    /// The declared kind and type do not matter, and a refused image can be
+    /// discarded or used for something else.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_pack_image_claim_releases_what_it_refuses() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = uploads(store.clone(), dir.path().into());
+        let stage = |bytes: Vec<u8>| {
+            let request = axon_api::StageUploadRequest {
+                account_id,
+                kind: axon_api::MediaUploadKindDto::File,
+                filename: "wave".into(),
+                content_type: Some("text/plain".into()),
+                declared_bytes: None,
+            };
+            let body = Box::pin(futures_util::stream::once(async { Ok(bytes.into()) }));
+            service.stage_upload(request, body)
+        };
+        let good = stage(preview_png()).await.unwrap().upload_id;
+        let image = service.claim_pack_image(account_id, good).await.unwrap();
+        assert_eq!((image.mimetype, image.width), ("image/png", 2));
+        assert!(service.claim_pack_image(account_id, good).await.is_err());
+
+        let mut oversized = preview_png();
+        oversized.resize(axon_api::MAX_PACK_IMAGE_BYTES as usize + 1, 0);
+        for (bytes, too_large) in [(b"not an image".to_vec(), false), (oversized, true)] {
+            let upload = stage(bytes).await.unwrap().upload_id;
+            let err = service
+                .claim_pack_image(account_id, upload)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(err, axon_api::StageUploadError::TooLarge { .. }),
+                too_large,
+                "{err:?}"
+            );
+            service.claim_upload(account_id, upload).await.unwrap();
+        }
     }
 
     #[tokio::test]

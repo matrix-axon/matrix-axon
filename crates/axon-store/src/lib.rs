@@ -20,6 +20,7 @@ mod event_visibility;
 pub use avatar_media::{MemberAvatarLookup, MemberAvatarObservation};
 mod events;
 mod history_verify;
+mod image_pack_management;
 mod image_packs;
 mod inline_media;
 mod instance_preferences;
@@ -73,6 +74,7 @@ pub use history_verify::{
     HistoryVerifyCounts, HistoryVerifyRow, VerifyPageLookup, VerifyStop, VerifyStops, VerifyTotals,
     WalkGuard, WalkProgress, WalkStart, EMPTY_RUN, FLOOR_RUN, WALK_TIMEOUTS,
 };
+pub use image_pack_management::{EnabledImagePack, ImagePackListing, ListedImagePack};
 pub use image_packs::{ImagePackRow, ImagePackSnapshot};
 pub use instance_preferences::InstancePreference;
 pub use invites::{RoomInvite, RoomInviteSnapshot};

@@ -680,34 +680,36 @@ async fn persist_local_m_tag(
     }
 }
 
-/// Store the account's `m.direct` content as the homeserver now has it, and
+/// Store global account data of `event_type` as the homeserver now has it, and
 /// fan out `account_data.changed`. Logged rather than returned on failure, for
 /// [`persist_local_m_tag`]'s reason: the homeserver write stands, and the sync
 /// echo reconciles.
-async fn persist_local_m_direct(
+async fn persist_local_account_data(
     store: &Store,
     live_tx: &broadcast::Sender<LiveFrame>,
     account_id: Uuid,
+    event_type: &str,
     content: serde_json::Value,
 ) {
     let upsert = axon_store::AccountDataUpsert {
         account_id,
         room_id: None,
-        event_type: "m.direct",
+        event_type,
         content: content.clone(),
     };
     if let Err(err) = store.upsert_account_data(&upsert).await {
         tracing::warn!(
             account_id = %account_id,
+            event_type,
             error = %err,
-            "failed to upsert local m.direct after homeserver write"
+            "failed to upsert local account data after homeserver write"
         );
         return;
     }
     let _ = live_tx.send(LiveFrame::AccountDataChanged(AccountDataFrame {
         account_id,
         room_id: None,
-        event_type: "m.direct".to_owned(),
+        event_type: event_type.to_owned(),
         content,
     }));
 }
@@ -1883,6 +1885,45 @@ type PowerLevelLocks = Arc<Mutex<HashMap<(Uuid, String), PowerLevelLock>>>;
 /// copy sync last delivered.
 type DirectLocks = Arc<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>>;
 
+/// The locks image-pack writes take (ADR 0156 sections 2, 5 and 6). Each
+/// guards a read, a change and a write of a whole event. Where a call takes
+/// more than one, it takes them in this order.
+#[derive(Clone, Default)]
+struct ImagePackLocks {
+    /// By account: making or enabling a pack that will take a place in its
+    /// enabled list, from checking that there is one until it is taken. This
+    /// also covers choosing or creating the room for its own packs.
+    enabling: KeyedLocks<Uuid>,
+    /// By room and state key, whichever account is editing.
+    pack: KeyedLocks<(String, String)>,
+    /// By account: its two lists of enabled packs.
+    enabled: KeyedLocks<Uuid>,
+}
+
+/// An async lock for each key that is in use. Keys come from requests, so they
+/// are not kept.
+#[derive(Clone)]
+struct KeyedLocks<K>(Arc<Mutex<HashMap<K, Arc<AsyncMutex<()>>>>>);
+
+impl<K> Default for KeyedLocks<K> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+impl<K: std::hash::Hash + Eq> KeyedLocks<K> {
+    async fn lock(&self, key: K) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.0.lock().expect("keyed lock map poisoned");
+            // Whoever holds or awaits a lock has a clone of it, and clones are
+            // made only under the map's own lock.
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            locks.entry(key).or_default().clone()
+        };
+        lock.lock_owned().await
+    }
+}
+
 /// What [`SdkGateway::leave`] managed to establish about the membership.
 ///
 /// Every variant is a success as far as the client is concerned — the request
@@ -1941,6 +1982,7 @@ pub struct SdkGateway {
     live_tx: broadcast::Sender<LiveFrame>,
     power_level_locks: PowerLevelLocks,
     direct_locks: DirectLocks,
+    image_pack_locks: ImagePackLocks,
     /// How media sends upload their originals (ADR 0143 section 4).
     originals: OriginalUploads,
 }
@@ -1959,6 +2001,7 @@ impl SdkGateway {
             live_tx,
             power_level_locks: Arc::new(Mutex::new(HashMap::new())),
             direct_locks: Arc::new(Mutex::new(HashMap::new())),
+            image_pack_locks: ImagePackLocks::default(),
             originals: OriginalUploads::default(),
         }
     }
@@ -3321,7 +3364,8 @@ impl SdkGateway {
         let lock = self.direct_lock(account_id);
         let _direct = lock.lock().await;
         let content = crate::direct_rooms::set(&room, direct).await?;
-        persist_local_m_direct(&self.store, &self.live_tx, account_id, content).await;
+        persist_local_account_data(&self.store, &self.live_tx, account_id, "m.direct", content)
+            .await;
         Ok(())
     }
 
@@ -3650,6 +3694,11 @@ impl SdkGateway {
         })
     }
 }
+
+mod image_packs;
+
+#[cfg(test)]
+mod image_pack_tests;
 
 #[cfg(test)]
 mod trust_refusal_tests;

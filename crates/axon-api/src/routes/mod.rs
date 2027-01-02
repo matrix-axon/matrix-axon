@@ -40,6 +40,7 @@ pub mod devices;
 pub(crate) mod encryption_recovery;
 pub mod ephemeral;
 pub mod events;
+pub mod image_pack_management;
 pub mod image_packs;
 pub mod insecure_devices;
 pub mod invites;

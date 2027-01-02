@@ -20,6 +20,10 @@ use crate::sender::SendError;
 /// Raw upload request body as a fallible byte stream.
 pub type UploadStream = Pin<Box<dyn Stream<Item = Result<Bytes, axum::Error>> + Send + 'static>>;
 
+/// The largest image a pack takes (ADR 0156 section 5). It is checked whole in
+/// memory.
+pub const MAX_PACK_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Metadata needed to stage one media upload.
 #[derive(Debug, Clone)]
 pub struct StageUploadRequest {
@@ -207,6 +211,19 @@ pub trait StagedUploadService: Send + Sync {
             "preview images unavailable".into(),
         ))
     }
+
+    /// Claim an image for a pack (ADR 0156 section 5): a PNG, JPEG, GIF or
+    /// WebP by its bytes, whatever its declared kind and type, of at most
+    /// [`MAX_PACK_IMAGE_BYTES`], with its dimensions read from it. `Err` means
+    /// nothing is left claimed.
+    async fn claim_pack_image(
+        &self,
+        _account_id: Uuid,
+        _upload_id: Uuid,
+    ) -> Result<axon_core::image_pack::edit::PackUpload, StageUploadError> {
+        Err(StageUploadError::Invalid("pack images unavailable".into()))
+    }
+
     /// Claim a client-supplied thumbnail for `send-media` (ADR 0142 section
     /// 4): claim it first (reading at most 2 MiB), then wait for a decoder
     /// permit, validate it as [`claim_preview_upload`] does, and normalise it
@@ -343,28 +360,35 @@ where
 {
     let upload = uploads.claim_upload(account_id, upload_id).await?;
     let attachment: MediaAttachment = upload.into();
-    match mutate(attachment).await {
-        Ok(value) => {
-            if let Err(err) = uploads.complete_upload(account_id, upload_id).await {
-                tracing::warn!(
-                    account_id = %account_id,
-                    upload_id = %upload_id,
-                    error = ?err,
-                    "{verb} but failed to consume staged upload"
-                );
-            }
-            Ok(value)
+    let result = mutate(attachment).await;
+    settle_upload(uploads, account_id, upload_id, verb, result.is_ok()).await;
+    Ok(result?)
+}
+
+/// Consume a claimed upload that was `used`, or release it for another try.
+/// See [`with_staged_upload`] for why a failure here is only logged.
+pub(crate) async fn settle_upload(
+    uploads: &dyn StagedUploadService,
+    account_id: Uuid,
+    upload_id: Uuid,
+    verb: &str,
+    used: bool,
+) {
+    if used {
+        if let Err(err) = uploads.complete_upload(account_id, upload_id).await {
+            tracing::warn!(
+                account_id = %account_id,
+                upload_id = %upload_id,
+                error = ?err,
+                "{verb} but failed to consume staged upload"
+            );
         }
-        Err(err) => {
-            if let Err(release_err) = uploads.release_upload(account_id, upload_id).await {
-                tracing::warn!(
-                    account_id = %account_id,
-                    upload_id = %upload_id,
-                    error = ?release_err,
-                    "failed to release staged upload after {verb} failure"
-                );
-            }
-            Err(err.into())
-        }
+    } else if let Err(release_err) = uploads.release_upload(account_id, upload_id).await {
+        tracing::warn!(
+            account_id = %account_id,
+            upload_id = %upload_id,
+            error = ?release_err,
+            "failed to release staged upload after {verb} failure"
+        );
     }
 }

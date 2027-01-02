@@ -81,6 +81,19 @@ pub struct SendConflictResponse {
     pub user_ids: Option<Vec<String>>,
 }
 
+/// The `409` body of an image-pack edit (ADR 0156 section 5): the error
+/// envelope, plus the shortcodes it is about.
+///
+/// Codes: `image_pack_shortcode_taken` (they name other images; send `replace`
+/// to take them) and `image_pack_shortcode_missing` (they were to be renamed,
+/// and the pack no longer has them; read it again).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ImagePackConflictResponse {
+    /// The error detail.
+    pub error: ErrorBody,
+    pub shortcodes: Vec<String>,
+}
+
 /// An API error: the wire body plus the HTTP status to send it with. Construct
 /// via the helpers; a bare [`StoreError`](axon_store::StoreError) converts into a
 /// logged `500`.
@@ -95,6 +108,8 @@ pub struct ApiError {
     send_rejected: bool,
     /// Beside `error` in the body, as [`SendConflictResponse::user_ids`].
     user_ids: Option<Vec<String>>,
+    /// Beside `error` in the body, as [`ImagePackConflictResponse::shortcodes`].
+    shortcodes: Option<Vec<String>>,
 }
 
 impl ApiError {
@@ -133,6 +148,7 @@ impl ApiError {
             retry_after: None,
             send_rejected: false,
             user_ids: None,
+            shortcodes: None,
         }
     }
 
@@ -393,8 +409,16 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut response = match self.user_ids {
-            Some(user_ids) => (
+        let mut response = match (self.user_ids, self.shortcodes) {
+            (None, Some(shortcodes)) => (
+                self.status,
+                Json(ImagePackConflictResponse {
+                    error: self.body.error,
+                    shortcodes,
+                }),
+            )
+                .into_response(),
+            (Some(user_ids), _) => (
                 self.status,
                 Json(SendConflictResponse {
                     error: self.body.error,
@@ -402,7 +426,7 @@ impl IntoResponse for ApiError {
                 }),
             )
                 .into_response(),
-            None => (self.status, Json(self.body)).into_response(),
+            (None, None) => (self.status, Json(self.body)).into_response(),
         };
         if let Some(seconds) = self.retry_after {
             response
@@ -448,6 +472,7 @@ impl From<crate::sender::SendError> for ApiError {
                 "push_rules_changed",
                 "the account's push rules changed during the write; read the settings again",
             ),
+            SendError::ImagePack(err) => ApiError::image_pack(err),
             SendError::NotFound(msg) => ApiError::not_found(msg),
             SendError::NoEvents => ApiError::new(
                 StatusCode::CONFLICT,
@@ -469,6 +494,30 @@ impl From<crate::sender::SendError> for ApiError {
 }
 
 impl ApiError {
+    /// An image-pack change that was refused (ADR 0156 section 5). Nothing was
+    /// written.
+    fn image_pack(err: axon_core::image_pack::edit::PackError) -> Self {
+        use axon_core::image_pack::edit::PackError;
+        let message = err.to_string();
+        let (code, shortcodes) = match err {
+            PackError::Invalid(_) => return Self::bad_request(message),
+            PackError::TooLarge(_) => {
+                return Self::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "image_pack_too_large",
+                    message,
+                )
+            }
+            PackError::ShortcodesTaken(shortcodes) => ("image_pack_shortcode_taken", shortcodes),
+            PackError::ShortcodesMissing(shortcodes) => {
+                ("image_pack_shortcode_missing", shortcodes)
+            }
+        };
+        let mut error = Self::new(StatusCode::CONFLICT, code, message);
+        error.shortcodes = Some(shortcodes);
+        error
+    }
+
     /// `409 Conflict` for a send the account's insecure-device exclusion
     /// refused (ADR 0136 decision 7). See [`SendConflictResponse`].
     fn send_trust_refused(refusal: axon_core::insecure_devices::SendTrustRefusal) -> Self {

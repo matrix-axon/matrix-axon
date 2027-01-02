@@ -29,6 +29,7 @@ mod matrix_oauth_grant;
 mod media;
 mod member_profiles;
 mod oauth;
+mod pack_image;
 mod pem;
 mod preview_generation;
 mod push;
@@ -326,6 +327,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Same adapter again, unsized onto the room-settings port (name/topic/
     // avatar/tags, ADR 0068 M19d).
     let room_settings: Arc<dyn axon_api::RoomSettingsSender> = sender.clone();
+    let image_packs: Arc<dyn axon_api::ImagePackSender> = sender.clone();
     // Same adapter again, unsized onto the power-levels port (role
     // thresholds + per-user levels, ADR 0068 M19e).
     let power_levels: Arc<dyn axon_api::PowerLevelsSender> = sender.clone();
@@ -485,6 +487,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     .with_membership(membership)
     .with_room_entry(room_entry)
     .with_room_settings(room_settings)
+    .with_image_packs(image_packs)
     .with_power_levels(power_levels)
     .with_notification_settings(notification_settings)
     .with_account_actions(account_actions)

@@ -31,8 +31,9 @@ use crate::oauth::OAuthRuntime;
 use crate::room_identity::RoomIdentityService;
 use crate::search::SearchQuery;
 use crate::sender::{
-    AccountActionsSender, EphemeralSender, LeaveOutcome, MembershipSender, MessageSender,
-    NotificationSettingsSender, PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
+    AccountActionsSender, EphemeralSender, ImagePackSender, LeaveOutcome, MembershipSender,
+    MessageSender, NotificationSettingsSender, PowerLevelsSender, RoomEntrySender,
+    RoomSettingsSender, SendError,
 };
 use crate::sync_state::{NoSyncState, SyncStateProvider};
 use crate::sync_status::{NoSyncStatus, SyncStatusProvider};
@@ -108,6 +109,10 @@ pub struct AppState {
     /// don't inject one keep compiling; the binary overrides it via
     /// [`with_room_settings`](Self::with_room_settings).
     pub room_settings: Arc<dyn RoomSettingsSender>,
+    /// Outbound image-pack port (ADR 0156). Defaults to a no-op that reports
+    /// [`SendError::Unavailable`], overridden by the binary via
+    /// [`with_image_packs`](Self::with_image_packs).
+    pub image_packs: Arc<dyn ImagePackSender>,
     /// Power-levels port for the `PUT`/`GET .../power_levels` routes (ADR
     /// 0068 M19e). Defaults to a no-op so tests and non-sync configurations
     /// that don't inject one keep compiling; the binary overrides it via
@@ -479,6 +484,7 @@ impl AppState {
             membership: Arc::new(NoopMembershipSender),
             room_entry: Arc::new(NoopRoomEntrySender),
             room_settings: Arc::new(NoopRoomSettingsSender),
+            image_packs: Arc::new(NoopImagePackSender),
             power_levels: Arc::new(NoopPowerLevelsSender),
             notification_settings: Arc::new(NoopNotificationSettingsSender),
             account_actions: Arc::new(NoopAccountActionsSender),
@@ -680,6 +686,12 @@ impl AppState {
     /// routes keep the default no-op.
     pub fn with_room_entry(mut self, room_entry: Arc<dyn RoomEntrySender>) -> Self {
         self.room_entry = room_entry;
+        self
+    }
+
+    /// Inject the real image-pack port (the sync gateway) in the binary.
+    pub fn with_image_packs(mut self, image_packs: Arc<dyn ImagePackSender>) -> Self {
+        self.image_packs = image_packs;
         self
     }
 
@@ -1076,6 +1088,73 @@ impl RoomSettingsSender for NoopRoomSettingsSender {
     }
 }
 
+/// The default `image_packs` port when the binary hasn't injected one:
+/// [`AppState::new`] always sets this, and only a caller invoking
+/// [`AppState::with_image_packs`] replaces it with a real adapter.
+struct NoopImagePackSender;
+
+impl NoopImagePackSender {
+    fn unavailable() -> SendError {
+        SendError::Unavailable("image-pack port is not configured".to_owned())
+    }
+}
+
+#[async_trait::async_trait]
+impl ImagePackSender for NoopImagePackSender {
+    async fn create(
+        &self,
+        _account_id: uuid::Uuid,
+        _pack: axon_core::image_pack::edit::NewPack,
+    ) -> Result<axon_core::image_pack::edit::WrittenPack, SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn edit(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+        _state_key: &str,
+        _edit: axon_core::image_pack::edit::PackEdit,
+    ) -> Result<axon_core::image_pack::edit::WrittenPack, SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn delete(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+        _state_key: &str,
+    ) -> Result<(), SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn set_enabled(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+        _state_key: &str,
+        _enabled: bool,
+    ) -> Result<(), SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn upload_image(
+        &self,
+        _account_id: uuid::Uuid,
+        _image: axon_core::image_pack::edit::PackUpload,
+    ) -> Result<String, SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn permissions(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_ids: &[String],
+    ) -> std::collections::HashMap<String, axon_core::image_pack::edit::PackPermissions> {
+        std::collections::HashMap::new()
+    }
+}
+
 /// The default `power_levels` port when the binary hasn't injected one:
 /// [`AppState::new`] always sets this, and only a caller invoking
 /// [`AppState::with_power_levels`] replaces it with a real adapter.
@@ -1357,6 +1436,12 @@ impl FromRef<AppState> for Arc<dyn MembershipSender> {
 impl FromRef<AppState> for Arc<dyn RoomEntrySender> {
     fn from_ref(state: &AppState) -> Arc<dyn RoomEntrySender> {
         state.room_entry.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<dyn ImagePackSender> {
+    fn from_ref(state: &AppState) -> Self {
+        state.image_packs.clone()
     }
 }
 

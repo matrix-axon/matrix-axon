@@ -809,6 +809,7 @@ async fn capabilities_report_edit_url_previews_and_media_upload_kinds() {
             "send_media_async": false,
             "message_send_receipts": true,
             "polls": true,
+            "image_pack_management": true,
         }})
     );
 }

@@ -1,6 +1,6 @@
 //! Composition-root adapter: binds `axon-sync`'s concrete [`SdkGateway`] to
 //! `axon-api`'s [`MessageSender`], [`EphemeralSender`], [`MembershipSender`],
-//! [`RoomEntrySender`], [`RoomSettingsSender`], [`PowerLevelsSender`],
+//! [`RoomEntrySender`], [`RoomSettingsSender`], [`ImagePackSender`], [`PowerLevelsSender`],
 //! [`NotificationSettingsSender`], and [`AccountActionsSender`] ports.
 //!
 //! `axon-api` and `axon-sync` never depend on each other; this binary is the one
@@ -9,15 +9,17 @@
 //! [`SendError`] — a mechanical 1:1 translation, the small cost of keeping the
 //! two crates decoupled.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axon_api::{
-    AccountActionsSender, EphemeralSender, Formatted, LeaveOutcome, MediaAttachment,
-    MembershipSender, MessageSender, NotificationSettingsSender, PowerLevelsSender, Relation,
-    RoomEntrySender, RoomSettingsSender, SendError,
+    AccountActionsSender, EphemeralSender, Formatted, ImagePackSender, LeaveOutcome,
+    MediaAttachment, MembershipSender, MessageSender, NotificationSettingsSender,
+    PowerLevelsSender, Relation, RoomEntrySender, RoomSettingsSender, SendError,
 };
+use axon_core::image_pack::edit::{NewPack, PackEdit, PackPermissions, PackUpload, WrittenPack};
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest,
     MatrixProfile, MediaSend, PowerLevelChanges, PublicRoomsPage, PublicRoomsQuery,
@@ -257,6 +259,10 @@ fn map_err(err: GatewayError) -> SendError {
             SendError::Forbidden(format!("account not active: {id}"))
         }
         GatewayError::RoomNotFound(room) => SendError::NotFound(format!("room not found: {room}")),
+        GatewayError::ImagePackNotFound(room) => {
+            SendError::NotFound(format!("no such image pack in room {room}"))
+        }
+        GatewayError::ImagePack(err) => SendError::ImagePack(err),
         GatewayError::NoEvents(_) => SendError::NoEvents,
         GatewayError::Internal(msg) => SendError::Internal(msg),
         GatewayError::MediaNotFound(media) => {
@@ -805,6 +811,95 @@ impl RoomSettingsSender for GatewayAdapter {
             self.gateway.set_direct(account_id, room_id, direct),
         )
         .await
+    }
+}
+
+// A pack edit is two reads and up to two writes of room state, and a change to
+// the enabled lists is the same for account data, so they share the
+// membership-mutation bound (ADR 0121). Creating a pack can also create its
+// room, so it has what joining one has.
+#[async_trait]
+impl ImagePackSender for GatewayAdapter {
+    async fn create(&self, account_id: Uuid, pack: NewPack) -> Result<WrittenPack, SendError> {
+        self.bounded(
+            account_id,
+            self.room_entry_timeout,
+            "create_image_pack",
+            self.gateway.create_image_pack(account_id, &pack),
+        )
+        .await
+    }
+
+    async fn edit(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+        edit: PackEdit,
+    ) -> Result<WrittenPack, SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "edit_image_pack",
+            self.gateway
+                .edit_image_pack(account_id, room_id, state_key, &edit),
+        )
+        .await
+    }
+
+    async fn delete(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+    ) -> Result<(), SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "delete_image_pack",
+            self.gateway
+                .delete_image_pack(account_id, room_id, state_key),
+        )
+        .await
+    }
+
+    async fn set_enabled(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+        enabled: bool,
+    ) -> Result<(), SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "set_image_pack_enabled",
+            self.gateway
+                .set_image_pack_enabled(account_id, room_id, state_key, enabled),
+        )
+        .await
+    }
+
+    async fn upload_image(&self, account_id: Uuid, image: PackUpload) -> Result<String, SendError> {
+        self.with_upload_timeout(
+            account_id,
+            "upload_pack_image",
+            self.gateway.upload_pack_image(account_id, image),
+        )
+        .await
+    }
+
+    async fn permissions(
+        &self,
+        account_id: Uuid,
+        room_ids: &[String],
+    ) -> HashMap<String, PackPermissions> {
+        tokio::time::timeout(
+            self.membership_mutation_timeout,
+            self.gateway.image_pack_permissions(account_id, room_ids),
+        )
+        .await
+        .unwrap_or_default()
     }
 }
 
