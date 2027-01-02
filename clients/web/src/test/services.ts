@@ -65,6 +65,7 @@ import { createLinkPreviewCache } from '../composer-link-previews'
 import { createLinkedEventCache } from '../linked-events'
 import { createRoomDetailsStore } from '../stores/room-details'
 import { createNotificationDefaultsStore } from '../stores/notification-defaults'
+import { createImagePacksStore } from '../stores/image-packs'
 import { createRoomNotificationModeStore } from '../stores/room-notification-mode'
 import { createRoomMembersStore } from '../stores/room-members'
 import { createSpaceBrowseStore } from '../stores/space-browse'
@@ -300,6 +301,7 @@ export function testServices(
   const roomDetails = createRoomDetailsStore(api, live)
   const roomNotificationMode = createRoomNotificationModeStore(api, live)
   const notificationDefaults = createNotificationDefaultsStore(api, live)
+  const imagePacks = createImagePacksStore(api, live)
   const updates = createUpdateChecker({
     currentVersion: options.currentVersion ?? 'test-build',
     fetchManifest: options.versionManifest ?? (() => Promise.resolve(null)),
@@ -388,6 +390,7 @@ export function testServices(
     roomDetails,
     roomNotificationMode,
     notificationDefaults,
+    imagePacks,
     roomMembers: createRoomMembersStore(api, live),
     railSpaceBrowse: createSpaceBrowseStore(api, live),
     search,

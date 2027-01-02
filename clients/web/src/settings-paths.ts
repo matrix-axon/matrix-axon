@@ -8,6 +8,7 @@ export const SETTINGS_PAGES = [
   'general',
   'accounts',
   'notifications',
+  'emoji',
   'advanced',
 ] as const
 
@@ -41,7 +42,7 @@ export function settingsPagePath(page: SettingsPageId): string {
 }
 
 /**
- * Which Settings page `path` names: one of the four, `'index'` for `/settings`
+ * Which Settings page `path` names: one of them, `'index'` for `/settings`
  * itself, or `null` for a path that is not a Settings page at all.
  */
 export function settingsPageOf(path: string): SettingsPageId | 'index' | null {

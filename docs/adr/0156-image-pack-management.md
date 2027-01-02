@@ -264,15 +264,16 @@ Creating it and enabling it are separate requests to the homeserver, so a crash 
 
 One editor serves every entry point:
 
-| Where                                 | What is there                                                                               |
-| ------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Emoji and sticker pickers             | **Create or import** and **Manage**, also when there are no packs                           |
-| Settings → Emoji & stickers           | The account's own packs, then packs from its rooms, each with a **Use in all rooms** switch |
-| Room Information → Emoji and stickers | The room's packs, and **Add a pack** for those who may                                      |
-| Message menu                          | **Add to my stickers** on a received custom emoji or unencrypted sticker                    |
+| Where                                 | What is there                                                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Emoji and sticker pickers             | **Create or import** and **Manage**, also when there are no packs                                      |
+| Settings → Emoji & stickers           | The account's own packs, then packs from its rooms, with one **Use in all rooms** column of checkboxes |
+| Room Information → Emoji and stickers | The room's packs, and **Add a pack** for those who may                                                 |
+| Message menu                          | **Add to my stickers** on a received custom emoji or unencrypted sticker                               |
 
 Emoji & stickers is a fifth Settings page, which amends ADR 0148's four pages and the four links across the top of Settings.
 Packs belong to an account, need room for a grid, and fit none of the existing pages.
+With several accounts, the page starts with their names only, and each opens on its own.
 
 The editor:
 

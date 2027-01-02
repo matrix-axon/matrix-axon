@@ -55,6 +55,22 @@ describe('server capabilities (ADR 0132 § 8)', () => {
     expect(asked()).toBe(1)
   })
 
+  it('reads image_pack_management, and takes its absence as no', async () => {
+    serve(() => HttpResponse.json({ data: { image_pack_management: true } }))
+    const current = make()
+    expect(current.imagePackManagement.value).toBeNull()
+    current.refresh()
+    await settled()
+    expect(current.imagePackManagement.value).toBe(true)
+    current.reset()
+    expect(current.imagePackManagement.value).toBeNull()
+    serve(() => HttpResponse.json({ data: {} }))
+    const older = make()
+    older.refresh()
+    await settled()
+    expect(older.imagePackManagement.value).toBe(false)
+  })
+
   it('reads polls, and takes its absence as no', async () => {
     serve(() => HttpResponse.json({ data: { polls: true } }))
     const current = make()

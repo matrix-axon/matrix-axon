@@ -140,6 +140,10 @@ import {
   type NotificationDefaultsStore,
 } from './stores/notification-defaults'
 import {
+  createImagePacksStore,
+  type ImagePacksStore,
+} from './stores/image-packs'
+import {
   createRoomNotificationModeStore,
   type RoomNotificationModeStore,
 } from './stores/room-notification-mode'
@@ -235,6 +239,8 @@ export interface AppServices {
   roomNotificationMode: RoomNotificationModeStore
   /** Each account's notification defaults, for Settings (ADR 0145 § 5). */
   notificationDefaults: NotificationDefaultsStore
+  /** Each account's image packs, for Settings, and when they change (ADR 0156). */
+  imagePacks: ImagePacksStore
   roomMembers: RoomMembersStore
   railSpaceBrowse: SpaceBrowseStore
   search: SearchStore
@@ -2293,6 +2299,7 @@ export function createServices(
   const roomDetails = createRoomDetailsStore(api, live)
   const roomNotificationMode = createRoomNotificationModeStore(api, live)
   const notificationDefaults = createNotificationDefaultsStore(api, live)
+  const imagePacks = createImagePacksStore(api, live)
   const roomMembers = createRoomMembersStore(api, live)
   const railSpaceBrowse = createSpaceBrowseStore(api, live)
   const invites = createInvitesStore(api, rooms)
@@ -2468,6 +2475,7 @@ export function createServices(
     roomDetails,
     roomNotificationMode,
     notificationDefaults,
+    imagePacks,
     roomMembers,
     railSpaceBrowse,
     search,

@@ -46,6 +46,10 @@ before starting a milestone.
   The rooms store gives a pack room no unread counts, so no total has to filter.
   Unread threads are different: `threadUnread.entries` keeps a pack room's, because the open room holds its read receipt back for them, and `listedEntries` and `count` leave them out.
   The iOS share extension filters its own list, in `TextShare.swift`.
+- **Anything that holds an account's image packs** drops them when `imagePacks.revision(accountId)` changes (ADR 0156 § 4).
+  `stores/image-packs.ts` counts the frames that can change them and reconnects, for accounts that are not on screen too.
+  Do not match those frames anywhere else, and key the cache of issue #825 on the same number.
+- **A new Settings page** needs its id in `settings-paths.ts` and its own `<Route>` in `app.tsx`; without the second it is "Not found".
 - **Space visibility** comes from `spaces.visible`, independent of room filters and sort.
   The picker uses the joined graph and cached browse memberships, scoped to the account.
   Keep joined branches, including parents whose only children are subspaces.

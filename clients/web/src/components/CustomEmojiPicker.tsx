@@ -27,9 +27,12 @@ export function ImagePackPicker({
   const label = usage === 'sticker' ? 'stickers' : 'custom emoji'
   const searchLabel =
     usage === 'sticker' ? 'Search stickers' : 'Search custom emoji'
-  const { api, live, auth } = useServices()
+  const { api, live, auth, imagePacks } = useServices()
   const reconnects = live.reconnects.value
   const signedIn = auth.signedIn.value
+  // Not part of `id`: when the packs change (ADR 0156 § 4) the old ones stay
+  // until the new ones are in, so the grid keeps its focus and its place.
+  const revision = imagePacks.revision(accountId)
   const [retry, setRetry] = useState(0)
   const [query, setQuery] = useState('')
   const [load, setLoad] = useState<Load | null>(null)
@@ -45,6 +48,13 @@ export function ImagePackPicker({
     }
     const controller = new AbortController()
     let cancelled = false
+    // Packs that are shown stay, with the error above them.
+    const failed = () =>
+      setLoad((shown) =>
+        shown?.id === id && shown.data !== undefined
+          ? { id, data: shown.data, error: `Could not refresh ${label}.` }
+          : { id, error: `Could not load ${label}.` },
+      )
     void (async () => {
       try {
         const { data, status } = await loadImagePacks(
@@ -55,26 +65,27 @@ export function ImagePackPicker({
           controller.signal,
         )
         if (cancelled) return
-        if (!data) {
+        if (!data && status === 404) {
           setLoad({
             id,
-            error:
-              status === 404
-                ? `${usage === 'sticker' ? 'Stickers' : 'Custom emoji'} are unavailable for this room or server.`
-                : `Could not load ${label}.`,
+            error: `${usage === 'sticker' ? 'Stickers' : 'Custom emoji'} are unavailable for this room or server.`,
           })
+          return
+        }
+        if (!data) {
+          failed()
           return
         }
         setLoad({ id, data })
       } catch {
-        if (!cancelled) setLoad({ id, error: `Could not load ${label}.` })
+        if (!cancelled) failed()
       }
     })()
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [api, accountId, roomId, signedIn, id, usage, label])
+  }, [api, accountId, roomId, signedIn, id, usage, label, revision])
 
   const current = load?.id === id ? load : null
   const data = signedIn ? current?.data : undefined

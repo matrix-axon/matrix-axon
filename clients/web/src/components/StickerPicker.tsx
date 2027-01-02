@@ -9,6 +9,11 @@ export interface StickerPickerOptions {
   api: ApiClient
   accountId: string
   roomId: string
+  /**
+   * `imagePacks.revision` for the account: completions read their packs again
+   * when it changes. A function, so that only the composer renders again.
+   */
+  packRevision?: () => number
   onSelect: (image: CustomEmoji) => void
 }
 

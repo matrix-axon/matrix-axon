@@ -1,6 +1,8 @@
 # ADR 0148 — Split web Settings into four pages
 
 **Status:** Proposed. Amends the Settings and Accounts surfaces of [ADR 0062](0062-web-two-pane-layout.md) (which layout each route uses); supersedes nothing.
+Amended by [ADR 0156](0156-image-pack-management.md) section 7, which adds a fifth page, Emoji & stickers, between Notifications and Advanced.
+It is offered only when the server can manage image packs.
 
 ## Context
 

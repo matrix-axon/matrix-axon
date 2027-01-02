@@ -32,6 +32,7 @@ import {
   spaceReadHandlers,
 } from './test/room-details'
 import { memoryStorage } from './test/memory-storage'
+import { SETTINGS_PAGES, settingsPagePath } from './settings-paths'
 import { TEST_BASE_URL, UNKNOWN_BACKUP, testServices } from './test/services'
 import { createIncomingShareStore } from './incoming-share/store'
 import type { IncomingShare } from './incoming-share/types'
@@ -1635,7 +1636,7 @@ describe('App', () => {
     expect(services.auth.signedIn.value).toBe(false)
   })
 
-  it.each(['/settings', '/settings/advanced'])(
+  it.each(['/settings', ...SETTINGS_PAGES.map(settingsPagePath)])(
     'Escape returns from %s to the room list',
     async (path) => {
       const services = testServices()
