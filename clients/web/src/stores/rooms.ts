@@ -21,6 +21,7 @@ import { parseRoomTags, roomIdsInDirectMap, type RoomTag } from './favourites'
 import {
   dmPeerAvatarFromMembers,
   isLikelyDm,
+  isPackRoom,
   memberDisplay,
   needsDerivedTitle,
   ownRoomTitle,
@@ -128,7 +129,17 @@ interface PreviewRequest {
 }
 
 export interface RoomsStore {
+  /**
+   * Every joined room, spaces and image pack rooms included: for looking a
+   * room up. Anything that offers rooms to choose from reads `listedRooms`.
+   */
   rooms: ReadonlySignal<RoomDto[]>
+  /**
+   * The joined rooms without the ones that only hold image packs, which Axon
+   * hides (ADR 0156 § 2). Spaces are still here. Pack rooms have no unread
+   * counts in this store either, so no total includes them.
+   */
+  listedRooms: ReadonlySignal<RoomDto[]>
   /** Rooms whose server-derived notification count is nonzero. */
   unreadKeys: ReadonlySignal<ReadonlySet<string>>
   /**
@@ -478,6 +489,12 @@ export function createRoomsStore(
   const previewRetryDelaysMs =
     options.previewRetryDelaysMs ?? PREVIEW_RETRY_DELAYS_MS
   const rooms = signal<RoomDto[]>([])
+  // The same array when nothing is hidden, so most readers see one identity.
+  const listedRooms = computed(() =>
+    rooms.value.some(isPackRoom)
+      ? rooms.value.filter((room) => !isPackRoom(room))
+      : rooms.value,
+  )
   const unreadKeys = signal<ReadonlySet<string>>(new Set())
   const activityKeys = signal<ReadonlySet<string>>(new Set())
   /** Sum of every room's `notificationCount` (ADR 0080's app-icon badge). */
@@ -1086,6 +1103,8 @@ export function createRoomsStore(
    * A room missing from the rows loses its counts, unless they are newer than
    * the rows: a room just joined can get its first count before any response
    * lists it. A room hidden here has been left, so it never keeps them.
+   *
+   * A pack room has none, including a count that came before its row did.
    */
   function syncUnreadCounts(current: RoomDto[], seqAtStart: number): void {
     countsReadAt = Math.max(countsReadAt, seqAtStart)
@@ -1098,13 +1117,15 @@ export function createRoomsStore(
       liveKeys.add(key)
       setUnreadCounts(
         key,
-        patchedSince(key)
-          ? unreadSlot(key).peek()
-          : {
-              notificationCount: countFromRoom(room.notification_count),
-              highlightCount: countFromRoom(room.highlight_count),
-              messageCount: countFromRoom(room.unread_message_count),
-            },
+        isPackRoom(room)
+          ? NO_UNREAD
+          : patchedSince(key)
+            ? unreadSlot(key).peek()
+            : {
+                notificationCount: countFromRoom(room.notification_count),
+                highlightCount: countFromRoom(room.highlight_count),
+                messageCount: countFromRoom(room.unread_message_count),
+              },
         next,
       )
     }
@@ -2531,7 +2552,8 @@ export function createRoomsStore(
     // `is_direct` is not the whole set. An existing DM that never landed in
     // `m.direct` is still unnamed, and creating another one duplicates it.
     // Named rooms stay out: a title means this is not that unnamed DM.
-    const candidates = rooms.value.filter(
+    // A pack room shared with one person is not a DM with them either.
+    const candidates = listedRooms.value.filter(
       (room) =>
         room.account_id === accountId &&
         (isLikelyDm(room) || needsDerivedTitle(room)),
@@ -2886,9 +2908,12 @@ export function createRoomsStore(
     messageCount = 0,
   ): void {
     const key = roomKey({ account_id: accountId, room_id: roomId })
-    const known = rooms.value.some(
+    const known = rooms.value.find(
       (room) => room.account_id === accountId && room.room_id === roomId,
     )
+    if (known !== undefined && isPackRoom(known)) {
+      return
+    }
     metadataPatchSeq += 1
     countsPatchedAt.set(key, metadataPatchSeq)
     const before = unreadSlot(key).peek()
@@ -2910,7 +2935,7 @@ export function createRoomsStore(
     }
     // After the stamp: the read this starts is newer than the count above, so
     // its response must win.
-    if (!known) {
+    if (known === undefined) {
       void refresh()
     }
   }
@@ -3043,6 +3068,7 @@ export function createRoomsStore(
 
   return {
     rooms: computed(() => rooms.value),
+    listedRooms,
     unreadKeys: computed(() => unreadKeys.value),
     activityKeys: computed(() => activityKeys.value),
     unreadTotal: computed(() => unreadTotal.value),

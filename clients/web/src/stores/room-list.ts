@@ -92,6 +92,28 @@ export function roomNotificationGlyph(
 }
 
 /**
+ * The types of a room that exists only to hold image packs (ADR 0156 § 2):
+ * MSC4476's unstable and proposed names, and the one gomuks uses.
+ */
+const PACK_ROOM_TYPES: ReadonlySet<string> = new Set([
+  'com.beeper.image_pack',
+  'm.image_pack',
+  'fi.mau.msc2545.image_pack',
+])
+
+/**
+ * Whether the room only holds image packs. Axon leaves such a room out of
+ * every list of conversations and every unread total, and it still opens from
+ * a link. `RoomsStore.listedRooms` is the joined rooms without them. The iOS
+ * share extension has its own copy of the types, in `TextShare.swift`.
+ */
+export function isPackRoom(room: Pick<RoomDto, 'room_type'>): boolean {
+  return (
+    typeof room.room_type === 'string' && PACK_ROOM_TYPES.has(room.room_type)
+  )
+}
+
+/**
  * Whether a room is a direct message (ADR 0103). This is the server-derived
  * `is_direct` flag from the global `m.direct` account data, the same check as
  * the TUI's `is_likely_dm`.

@@ -38,7 +38,7 @@ import {
 } from './stores/thread-unread'
 import type { LiveFrame } from './api/frames'
 import type { AccountsStore } from './stores/accounts'
-import { roomKey, userIdDisplay } from './stores/room-list'
+import { roomKey, userIdDisplay, type RoomDto } from './stores/room-list'
 import type { RoomsStore } from './stores/rooms'
 import { setPerfEnabled } from './perf'
 import { createMemoryCacheStore } from './stores/cache-store'
@@ -158,6 +158,7 @@ function roomsStub() {
   const empty = signal<never[]>([])
   const stub = {
     rooms: computed(() => empty.value),
+    listedRooms: computed(() => empty.value),
     unreadKeys: computed(() => new Set<string>()),
     activityKeys: computed(() => new Set<string>()),
     unreadTotal: computed(() => 0),
@@ -467,7 +468,11 @@ describe('connectLiveRooms', () => {
   })
 })
 
-function threadUnreadHarness(now: () => number, canAutoRead = () => true) {
+function threadUnreadHarness(
+  now: () => number,
+  canAutoRead = () => true,
+  listed: readonly Partial<RoomDto>[] = [],
+) {
   let socket: FakeWebSocket | undefined
   const live = createLiveConnection({
     socketFactory: () => {
@@ -483,7 +488,7 @@ function threadUnreadHarness(now: () => number, canAutoRead = () => true) {
   const activeThread = signal<ActiveThread | null>(null)
   connectLiveThreadUnread(
     live,
-    stub,
+    { ...stub, rooms: computed(() => listed as RoomDto[]) },
     accounts,
     threadUnread,
     activeThread,
@@ -519,6 +524,20 @@ describe('connectLiveThreadUnread', () => {
     const { threadUnread, socket } = threadUnreadHarness(() => T0)
     socket().emitMessage(threadReplyFrame(T0 + 1000))
     expect(threadUnread.count.value).toBe(1)
+  })
+
+  it('does not badge a thread in a hidden pack room (ADR 0156)', () => {
+    const inRoom = (room_type: string | null) => {
+      const { threadUnread, socket } = threadUnreadHarness(
+        () => T0,
+        () => true,
+        [{ account_id: ACCT, room_id: ROOM, name: 'Packs', room_type }],
+      )
+      socket().emitMessage(threadReplyFrame(T0 + 1000))
+      return threadUnread.count.value
+    }
+    expect(inRoom('com.beeper.image_pack')).toBe(0)
+    expect(inRoom(null)).toBe(1)
   })
 
   it('keeps a reply inside the clock-skew slack window', () => {

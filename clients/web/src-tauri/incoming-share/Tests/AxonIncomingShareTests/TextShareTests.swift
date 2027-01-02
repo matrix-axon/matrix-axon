@@ -165,6 +165,23 @@ final class TextShareTests: XCTestCase {
       store: store, credential: credential ?? { (self.session, "synthetic-token") },
       request: request)
   }
+  func testDestinationsLeaveOutSpacesAndImagePackRooms() throws {
+    let types: [String?] = [
+      nil, "m.space", "com.beeper.image_pack", "m.image_pack", "fi.mau.msc2545.image_pack",
+      "org.example.other",
+    ]
+    let rows = types.enumerated().map { index, type -> [String: Any] in
+      var row: [String: Any] = [
+        "account_id": account, "account_user_id": "@test:example.org",
+        "room_id": "!\(index):example.org",
+      ]
+      if let type { row["room_type"] = type }
+      return row
+    }
+    let sender = sender { _, _, _, _, _, _, _, _ in try self.response(200, ["data": rows]) }
+    XCTAssertEqual(
+      try sender.destinations(try draft()).map(\.room_id), ["!0:example.org", "!5:example.org"])
+  }
   func testDiscardBetweenRoomCheckAndDispatchFencesTheSend() throws {
     let value = try draft()
     var sends = 0

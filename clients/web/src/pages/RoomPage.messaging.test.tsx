@@ -3220,6 +3220,50 @@ describe('room command', () => {
     await waitFor(() => expect(document.activeElement).toBe(newComposer))
   })
 
+  it.each(['/room', '/pin'])(
+    '%s neither offers nor resolves an image pack room (ADR 0156)',
+    async (command) => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              {
+                account_id: ACCOUNT,
+                account_user_id: OWN_USER,
+                room_id: ROOM,
+                name: 'Ops',
+                last_activity_ts: 0,
+              },
+              {
+                account_id: ACCOUNT,
+                account_user_id: OWN_USER,
+                room_id: OTHER_ROOM,
+                name: 'packs',
+                room_type: 'com.beeper.image_pack',
+                last_activity_ts: 1,
+              },
+            ],
+          }),
+        ),
+      )
+      const { findByLabelText, findByText, queryByRole } = renderRoom([
+        event('$root', 100),
+      ])
+      const textarea = (await findByLabelText(
+        'Message Ops',
+      )) as HTMLTextAreaElement
+
+      fireEvent.input(textarea, { target: { value: `${command} packs` } })
+      expect(queryByRole('listbox', { name: 'Room matches' })).toBeNull()
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+
+      expect(await findByText('room not found: packs')).toBeTruthy()
+      expect(window.location.pathname).not.toContain(
+        encodeURIComponent(OTHER_ROOM),
+      )
+    },
+  )
+
   it('/switch is a /room alias', async () => {
     server.use(
       http.get(`${TEST_BASE_URL}/v1/rooms`, () =>

@@ -1745,6 +1745,11 @@ export function RoomPage() {
   const accountRooms = rooms.rooms.value.filter(
     (candidate) => candidate.account_id === accountId,
   )
+  /** The rooms a slash command can name, by the same rule as the room list. */
+  const commandRooms = () =>
+    rooms.listedRooms.value.filter(
+      (candidate) => candidate.account_id === accountId,
+    )
   // The staging bucket and pending paste both belong to this account and room.
   const attachmentScope = `${accountId}\0${roomId}`
   const {
@@ -2044,10 +2049,7 @@ export function RoomPage() {
         commandTimeline.error.value = `usage: ${slashCommandUsage(SLASH_COMMAND.room)}`
         return false
       }
-      const visibleRooms = rooms.rooms.value.filter(
-        (candidate) => candidate.account_id === accountId,
-      )
-      const resolution = resolveRoomTarget(visibleRooms, command.target)
+      const resolution = resolveRoomTarget(commandRooms(), command.target)
       if (resolution.kind === 'missing') {
         commandTimeline.error.value = `room not found: ${command.target}`
         return false
@@ -2138,7 +2140,7 @@ export function RoomPage() {
         }
         return true
       }
-      const targetRoom = resolveCommandRoom(accountRooms, command.target)
+      const targetRoom = resolveCommandRoom(commandRooms(), command.target)
       if (targetRoom === null) {
         commandTimeline.error.value = `room not found: ${command.target}`
         return false
@@ -2752,10 +2754,7 @@ export function RoomPage() {
   })
 
   const roomCompletions = (query: string): ComposerAutocompleteOption[] => {
-    const visibleRooms = rooms.rooms.value.filter(
-      (candidate) => candidate.account_id === accountId,
-    )
-    return roomCommandSuggestions(visibleRooms, query)
+    return roomCommandSuggestions(commandRooms(), query)
       .slice(0, 8)
       .map((suggestion) => ({
         value: suggestion.completion,

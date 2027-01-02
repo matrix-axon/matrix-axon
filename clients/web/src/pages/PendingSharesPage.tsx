@@ -359,7 +359,7 @@ export function PendingSharesPage() {
                 disabled={record.accountId === undefined}
               >
                 <option value="">Choose room</option>
-                {rooms.rooms.value
+                {rooms.listedRooms.value
                   .filter((room) => room.account_id === record.accountId)
                   .map((room) => (
                     <option key={room.room_id} value={room.room_id}>

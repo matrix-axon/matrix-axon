@@ -346,6 +346,47 @@ it('keeps joined spaces in the picker rather than the all-rooms list', async () 
   expect(await findByRole('link', { name: /Ops/ })).toBeTruthy()
 })
 
+it('leaves image pack rooms out of the list, including in a space (ADR 0156)', async () => {
+  const space = makeRoom({
+    room_id: '!whatsapp:hs',
+    name: 'WhatsApp',
+    room_type: 'm.space',
+  })
+  const packs = makeRoom({
+    room_id: '!packs:hs',
+    name: 'Team stickers',
+    room_type: 'com.beeper.image_pack',
+    notification_count: 3,
+  })
+  const child = (room_id: string) => ({
+    room_id,
+    via: ['hs'],
+    suggested: false,
+  })
+  const { findByRole, queryByRole, services } = renderPage(
+    [OPS, LOUNGE, space, packs],
+    undefined,
+    {
+      withSpaces: true,
+      spaceChildren: { '!whatsapp:hs': [child('!ops:hs'), child('!packs:hs')] },
+    },
+  )
+  expect(await findByRole('link', { name: /Ops/ })).toBeTruthy()
+  expect(queryByRole('link', { name: /Team stickers/ })).toBeNull()
+
+  // The space carries no badge for it, so its name is the whole label.
+  fireEvent.click(await findByRole('button', { name: 'WhatsApp' }))
+  await waitFor(() =>
+    expect(queryByRole('link', { name: /lounge/ })).toBeNull(),
+  )
+  expect(await findByRole('link', { name: /Ops/ })).toBeTruthy()
+  expect(queryByRole('link', { name: /Team stickers/ })).toBeNull()
+
+  services.settings.roomFilter.value = 'unread'
+  await waitFor(() => expect(queryByRole('link', { name: /Ops/ })).toBeNull())
+  expect(queryByRole('link', { name: /Team stickers/ })).toBeNull()
+})
+
 it('does not fall back to every room when a space fails to load', async () => {
   const space = makeRoom({
     room_id: '!whatsapp:hs',

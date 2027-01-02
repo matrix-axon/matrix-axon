@@ -69,6 +69,45 @@ test('an empty reviewed draft disables Send until a message is entered', async (
   )
 })
 
+test('image pack rooms are not offered as a destination (ADR 0156)', async ({
+  page,
+}) => {
+  await page.route(
+    (url) => url.pathname === '/v1/rooms',
+    (route) =>
+      route.fulfill({
+        json: {
+          data: [
+            { room_id: '!room:hs', name: 'Ops' },
+            {
+              room_id: '!packs:hs',
+              name: 'Team stickers',
+              room_type: 'com.beeper.image_pack',
+            },
+          ].map((room, index) => ({
+            account_id: ACCOUNT_ID,
+            account_user_id: '@e2e:hs',
+            last_activity_ts: index + 1,
+            ...room,
+          })),
+        },
+      }),
+  )
+  await page.addInitScript((record) => {
+    localStorage.setItem(
+      'fixture.incoming',
+      JSON.stringify([
+        { ...record, operation: { id: 'source', state: 'ready' } },
+      ]),
+    )
+  }, record)
+  await page.goto('/e2e/incoming-share.html')
+  await page.getByRole('button', { name: 'Review share', exact: true }).click()
+  await expect(
+    page.getByRole('combobox', { name: 'Room', exact: true }).locator('option'),
+  ).toHaveText(['Choose room', 'Ops'])
+})
+
 test('settings retains the recovery route when the inbox is empty', async ({
   page,
 }) => {
