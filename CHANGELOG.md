@@ -3,6 +3,23 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.4.4 - 2027-01-02
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(server): create, edit and enable image packs (ADR 0156) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1779
+* feat(web): hide image pack rooms (ADR 0156) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1780
+#### Bug Fixes
+* fix(sync): keep an unread count while its read position is not loaded by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1747
+* fix(web): stop a covered thread reply from holding the room receipt back by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1765
+#### Other Changes
+* Keep messages unread while Axon is unfocused or idle by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1770
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.4.3...v0.4.4
+
 ## v0.4.3 - 2027-01-01
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
