@@ -184,6 +184,8 @@ fn unpin_reaches_a_pinned_pack_room_after_any_listed_one() {
         pinned(pack_room("!one:hs", "Sea birds")),
         pinned(pack_room("!two:hs", "Seals")),
         pinned(pack_room("!three:hs", "99 balloons")),
+        typed_room("!loud:hs", "Packs chat", None),
+        typed_room("!quiet:hs", "Packs quiet", None),
     ]);
     let favourites = |app: &App| {
         let mut ids: Vec<String> = app
@@ -210,6 +212,7 @@ fn unpin_reaches_a_pinned_pack_room_after_any_listed_one() {
         app.unpin_room(Some(name));
         app.tag_write_busy = false;
     }
+    // Its whole name goes before the start of a listed room's.
     app.unpin_room(Some("packs"));
     assert_eq!(favourites(&app), ["!chat:hs", "!same:hs"]);
     app.unpin_room(Some("Stickers"));
@@ -421,6 +424,18 @@ impl Harness {
             .await;
     }
 
+    /// The lines of the popup that are in view on a terminal this high.
+    fn in_view(&mut self, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(150, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                crate::ui::prepare(&mut self.app, frame.area());
+                crate::ui::draw(frame, &mut self.app);
+            })
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
     /// The popup as drawn, without its border and blank ends.
     fn screen(&mut self) -> String {
         let mut terminal = Terminal::new(TestBackend::new(150, 40)).unwrap();
@@ -612,7 +627,10 @@ async fn a_failed_switch_goes_back_and_says_why() {
         harness.step().await;
         harness.step().await;
         let screen = harness.screen().replace('\n', " ");
-        assert!(screen.contains("switching on Bears failed: "), "{screen}");
+        assert!(
+            screen.contains("switching on Bears failed for @alice:example.com: "),
+            "{screen}"
+        );
         assert_eq!(
             screen.contains("it may still take effect"),
             unsure,
@@ -640,6 +658,12 @@ async fn switches_that_fail_after_the_popup_closed_are_said_on_the_entry_line() 
     harness.key(KeyCode::Enter).await;
     harness.key(KeyCode::Esc).await;
     assert_eq!(harness.app.mode, Mode::Compose);
+    // The notices are about this account, whatever the filter is by then.
+    let bob = Uuid::from_u128(2);
+    harness.app.set_accounts(vec![
+        account(ALICE, AccountState::Active),
+        account_with_id(bob, "@bob:example.com", AccountState::Active),
+    ]);
     harness.step().await;
     harness.step().await;
     let now = std::time::Instant::now();
@@ -658,7 +682,7 @@ async fn switches_that_fail_after_the_popup_closed_are_said_on_the_entry_line() 
         .app
         .status
         .text(false)
-        .starts_with("switching off Bears failed: "));
+        .starts_with("switching off Bears failed for @alice:example.com: "));
     // The other waits until that one could be read.
     harness
         .app
@@ -671,7 +695,7 @@ async fn switches_that_fail_after_the_popup_closed_are_said_on_the_entry_line() 
         .app
         .status
         .text(false)
-        .starts_with("switching on Cats failed: "));
+        .starts_with("switching on Cats failed for @alice:example.com: "));
 }
 
 #[tokio::test]
@@ -696,8 +720,8 @@ async fn each_failed_switch_is_said_until_the_next_change() {
     }
     // C was saved after both, which does not make them old news.
     let screen = harness.screen();
-    assert!(screen.contains("switching on A failed: "), "{screen}");
-    assert!(screen.contains("switching on B failed: "), "{screen}");
+    assert!(screen.contains("switching on A failed for "), "{screen}");
+    assert!(screen.contains("switching on B failed for "), "{screen}");
     harness.key(KeyCode::Enter).await;
     assert!(!harness.screen().contains("failed"));
 }
@@ -962,4 +986,129 @@ async fn several_accounts_need_a_choice() {
     harness.app.handle_command(parse("/packs")).await;
     assert_ne!(harness.app.mode, Mode::Popup(PopupKind::ImagePacks));
     assert!(harness.app.status.text(false).contains("/account"));
+}
+
+#[tokio::test]
+async fn what_went_wrong_and_the_footer_are_in_view_in_a_long_list() {
+    let packs = || {
+        let name = |index| format!("Pack {index:02}");
+        (0..30)
+            .map(|index| pack("!chat:hs", &name(index), Some(&name(index)), false))
+            .collect::<Vec<_>>()
+    };
+    let error = (
+        500,
+        json!({ "error": { "code": "internal", "message": "broken" } }),
+    );
+    let mut harness = Harness::open(vec![listed(packs(), json!([]), true), error]).await;
+    for _ in 0..25 {
+        harness.key(KeyCode::Down).await;
+    }
+    assert!(!harness.in_view(24).contains("Packs for"));
+    harness.script.lock().unwrap().writes = [403].into();
+    harness.key(KeyCode::Enter).await;
+    harness.step().await;
+    harness.step().await;
+    let view = harness.in_view(24);
+    assert!(view.contains("> [ ] Pack 25"), "{view}");
+    assert!(view.contains("switching on Pack 25 failed for "), "{view}");
+    assert!(view.contains("Could not read the packs: "), "{view}");
+
+    assert!(!view.contains("There are more packs"), "{view}");
+    for _ in 0..4 {
+        harness.key(KeyCode::Down).await;
+    }
+    let view = harness.in_view(24);
+    assert!(view.contains("> [ ] Pack 29"), "{view}");
+    assert!(view.contains("There are more packs"), "{view}");
+}
+
+#[tokio::test]
+async fn packs_that_look_alike_are_numbered() {
+    let mut harness = Harness::open(vec![listed(
+        vec![
+            pack("!chat:hs", "key-b", None, false),
+            with(
+                pack("!chat:hs", "key-a", None, false),
+                json!({ "image_count": 1 }),
+            ),
+            pack("!chat:hs", "c", Some("Cats"), false),
+            pack("!art:hs", "c", Some("Cats"), false),
+        ],
+        json!([
+            { "room_id": "!chat:hs", "state_key": "x", "joined": true },
+            { "room_id": "!chat:hs", "state_key": "y", "joined": true },
+        ]),
+        false,
+    )])
+    .await;
+    assert_eq!(
+        harness.rows(),
+        [
+            "> [ ] Cats · 3 images · emoji and stickers · Art",
+            "  [ ] Cats · 3 images · emoji and stickers · Chat",
+            "  [ ] Chat (pack 1) · 1 image · emoji and stickers",
+            "  [ ] Chat (pack 2) · 3 images · emoji and stickers",
+            "  [x] Chat (pack 1) · deleted, or has not synced yet",
+            "  [x] Chat (pack 2) · deleted, or has not synced yet",
+        ]
+    );
+    harness.script.lock().unwrap().writes = [403].into();
+    for _ in 0..3 {
+        harness.key(KeyCode::Down).await;
+    }
+    harness.key(KeyCode::Enter).await;
+    harness.step().await;
+    assert_eq!(harness.sent()[0]["state_key"], "key-b");
+    assert!(harness
+        .screen()
+        .contains("switching on Chat (pack 2) failed for "));
+}
+
+#[tokio::test]
+async fn switches_of_another_account_do_not_hold_up_a_read() {
+    let mut harness = Harness::new(vec![listed(
+        vec![pack("!chat:hs", "", Some("Bears"), false)],
+        json!([]),
+        false,
+    )])
+    .await;
+    harness.app.handle_command(parse("/packs")).await;
+    let read = harness.outcomes.recv().await.unwrap();
+    harness.app.image_packs.queue_for_test(Uuid::from_u128(2));
+    harness
+        .app
+        .handle_bootstrap_outcome(BootstrapOutcome::ImagePacks(
+            image_packs::ImagePacksOutcome::Written(Ok(())),
+        ))
+        .await;
+    harness.app.handle_bootstrap_outcome(read).await;
+    assert_eq!(harness.rows().len(), 1);
+}
+
+#[tokio::test]
+async fn quitting_reports_the_switches_it_leaves_unsaved() {
+    let list = listed(
+        vec![
+            pack("!chat:hs", "a", Some("A"), false),
+            pack("!chat:hs", "b", Some("B"), true),
+        ],
+        json!([]),
+        false,
+    );
+    let mut harness = Harness::open(vec![list]).await;
+    assert_eq!(harness.app.unsaved_image_packs_report(), None);
+    harness.key(KeyCode::Enter).await;
+    harness.key(KeyCode::Down).await;
+    harness.key(KeyCode::Enter).await;
+    harness.app.handle_command(parse("/quit")).await;
+    assert!(harness.app.should_quit);
+    assert_eq!(
+        harness.app.unsaved_image_packs_report().as_deref(),
+        Some(
+            "axon-tui quit before these image pack switches were saved:\n  \
+             switching on A for @alice:example.com (may still be saved)\n  \
+             switching off B for @alice:example.com"
+        )
+    );
 }

@@ -68,7 +68,7 @@ struct PackWrite {
 pub(crate) enum ImagePacksOutcome {
     Read {
         request: u64,
-        /// [`ImagePacks::writes_done`] when the read began.
+        /// [`ImagePacks::writes_done`] for the account when the read began.
         writes_done: u64,
         /// `None` from a server that cannot manage packs.
         result: Result<Option<ImagePacksDto>, ApiError>,
@@ -83,7 +83,8 @@ pub(crate) struct ImagePacks {
     /// Sent one at a time, in order: each is a read and two writes at the
     /// homeserver under one lock. The front one is in flight.
     writes: VecDeque<PackWrite>,
-    writes_done: u64,
+    /// How many have finished, by account.
+    writes_done: HashMap<Uuid, u64>,
     requests: u64,
 }
 
@@ -107,7 +108,7 @@ struct PackPopup {
     position: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Section {
     Own,
     Rooms,
@@ -128,6 +129,8 @@ struct PackRow {
     id: RowId,
     section: Section,
     title: String,
+    /// The room's title, when `detail` names it.
+    place: Option<String>,
     detail: String,
     enabled: bool,
     saving: bool,
@@ -145,7 +148,65 @@ async fn can_manage_packs(client: &AxonClient, supported: bool) -> Result<bool, 
     }
 }
 
+impl PackWrite {
+    fn describe(&self) -> String {
+        let state = if self.enabled { "on" } else { "off" };
+        format!("switching {state} {}", self.title)
+    }
+}
+
+impl ImagePacks {
+    /// Another account's switch, as if it had been sent.
+    #[cfg(test)]
+    pub(crate) fn queue_for_test(&mut self, account_id: Uuid) {
+        self.writes.push_back(PackWrite {
+            account_id,
+            key: PackKey {
+                room_id: "!other:hs".to_owned(),
+                state_key: String::new(),
+            },
+            enabled: true,
+            title: "Other".to_owned(),
+        });
+    }
+
+    fn writes_done_for(&self, account_id: Uuid) -> u64 {
+        self.writes_done.get(&account_id).copied().unwrap_or(0)
+    }
+}
+
 impl App {
+    fn pack_account_name(&self, account_id: Uuid) -> &str {
+        self.accounts
+            .accounts
+            .iter()
+            .find(|account| account.account_id == account_id)
+            .map_or("this account", |account| account.user_id.as_str())
+    }
+
+    /// The switches that quitting leaves unsaved, to print once the terminal
+    /// is the shell's again. The first has been sent, so it may still be saved.
+    pub(crate) fn unsaved_image_packs_report(&self) -> Option<String> {
+        let writes = &self.image_packs.writes;
+        if writes.is_empty() {
+            return None;
+        }
+        let mut report = "axon-tui quit before these image pack switches were saved:".to_owned();
+        for (index, write) in writes.iter().enumerate() {
+            report.push_str(&format!(
+                "\n  {} for {}{}",
+                write.describe(),
+                self.pack_account_name(write.account_id),
+                if index == 0 {
+                    " (may still be saved)"
+                } else {
+                    ""
+                },
+            ));
+        }
+        Some(report)
+    }
+
     /// `/packs`, for the account filter or the only active account.
     pub(crate) fn open_image_packs(&mut self) {
         let account_id = match self.single_account_id("/packs") {
@@ -183,7 +244,6 @@ impl App {
     }
 
     fn start_image_pack_read(&mut self) {
-        let writes_done = self.image_packs.writes_done;
         let request = self.image_packs.requests + 1;
         // The list would be out of date by the time a switch is saved, and
         // saving one always asks for another read.
@@ -200,6 +260,7 @@ impl App {
         popup.dirty = false;
         popup.reading = Some(request);
         let (account_id, supported) = (popup.account_id, popup.supported);
+        let writes_done = self.image_packs.writes_done_for(account_id);
         self.image_packs.requests = request;
         let client = self.client.clone();
         self.spawn_bootstrap(async move {
@@ -240,9 +301,17 @@ impl App {
         writes_done: u64,
         result: Result<Option<ImagePacksDto>, ApiError>,
     ) {
+        let Some(account_id) = self
+            .image_packs
+            .popup
+            .as_ref()
+            .map(|popup| popup.account_id)
+        else {
+            return;
+        };
         // A switch saved since this read began may be missing from it, and is
         // no longer in the queue to be shown over it.
-        let stale = writes_done != self.image_packs.writes_done;
+        let stale = writes_done != self.image_packs.writes_done_for(account_id);
         let Some(popup) = self
             .image_packs
             .popup
@@ -295,16 +364,21 @@ impl App {
         let Some(write) = self.image_packs.writes.pop_front() else {
             return;
         };
-        self.image_packs.writes_done += 1;
+        *self
+            .image_packs
+            .writes_done
+            .entry(write.account_id)
+            .or_default() += 1;
         self.start_image_pack_write();
         let failure = result.err().map(|error| {
             // No answer, from the homeserver or from Axon itself, does not mean
             // the change was refused.
             let unanswered = error.is_gateway_timeout() || matches!(error, ApiError::Request(_));
+            // The account filter may have changed since.
             format!(
-                "switching {} {} failed: {error}{}",
-                if write.enabled { "on" } else { "off" },
-                write.title,
+                "{} failed for {}: {error}{}",
+                write.describe(),
+                self.pack_account_name(write.account_id),
                 if unanswered {
                     "; it may still take effect"
                 } else {
@@ -514,6 +588,7 @@ impl App {
                         id: RowId::Personal,
                         section: Section::Own,
                         title: name.unwrap_or_else(|| "Personal pack".to_owned()),
+                        place: None,
                         detail: pack_detail(pack, Some("always on")),
                         enabled: true,
                         saving: false,
@@ -527,15 +602,16 @@ impl App {
                 let (enabled, saving, id) = switch(key, pack.enabled);
                 let (section, place) = match &name {
                     _ if pack.own => (Section::Own, None),
-                    Some(_) => (Section::Rooms, Some(room.as_str())),
+                    Some(_) => (Section::Rooms, Some(room.clone())),
                     // Its title is the room's.
                     None => (Section::Rooms, None),
                 };
-                let detail = pack_detail(pack, place);
+                let detail = pack_detail(pack, place.as_deref());
                 Some(PackRow {
                     id,
                     section,
                     title: name.unwrap_or(room),
+                    place,
                     detail,
                     enabled,
                     saving,
@@ -549,7 +625,17 @@ impl App {
                 }
                 _ => String::new(),
             };
-            (row.section != Section::Own, place, row.title.to_lowercase())
+            // Packs that look alike keep their order, and so their numbers.
+            let key = match &row.id {
+                RowId::Pack(key) => (key.room_id.clone(), key.state_key.clone()),
+                RowId::Personal => Default::default(),
+            };
+            (
+                row.section != Section::Own,
+                place,
+                row.title.to_lowercase(),
+                key,
+            )
         });
         rows.extend(list.unavailable.iter().map(|pack| {
             let (enabled, saving, id) = switch(
@@ -563,6 +649,7 @@ impl App {
                 id,
                 section: Section::Unavailable,
                 title: room_title(&pack.room_id),
+                place: None,
                 detail: if pack.joined {
                     "deleted, or has not synced yet".to_owned()
                 } else {
@@ -572,6 +659,7 @@ impl App {
                 saving,
             }
         }));
+        number_lookalikes(&mut rows);
         rows
     }
 
@@ -602,12 +690,7 @@ impl App {
         };
         let plain = |text: String| vec![RichSpan::new(text, Style::default())];
         let hint = Style::default().fg(self.colors.input_hint);
-        let account = self
-            .accounts
-            .accounts
-            .iter()
-            .find(|account| account.account_id == popup.account_id)
-            .map_or("this account", |account| account.user_id.as_str());
+        let account = self.pack_account_name(popup.account_id);
 
         if popup.unsupported {
             push(
@@ -626,16 +709,22 @@ impl App {
                 hint,
             )],
         );
-        for error in &popup.write_errors {
-            push(&mut lines, plain(error.clone()));
-        }
-        if let Some(error) = &popup.read_error {
-            push(
-                &mut lines,
-                plain(format!(
-                    "Could not read the packs: {error}. Press r to retry."
-                )),
-            );
+        let errors: Vec<String> = popup
+            .write_errors
+            .iter()
+            .cloned()
+            .chain(
+                popup
+                    .read_error
+                    .as_ref()
+                    .map(|error| format!("Could not read the packs: {error}. Press r to retry.")),
+            )
+            .collect();
+        // Shown under the selected pack, which is always in view.
+        if selected.is_none() {
+            for error in &errors {
+                push(&mut lines, plain(error.clone()));
+            }
         }
         let Some(list) = popup.list.as_ref() else {
             if popup.read_error.is_none() {
@@ -689,6 +778,9 @@ impl App {
             }
             push(&mut lines, spans);
             if is_selected {
+                for error in &errors {
+                    push(&mut lines, plain(error.clone()));
+                }
                 // The first pack brings the lines above the list with it.
                 let whole = index == 0 && lines.len() <= page_size;
                 focus = Some(if whole { 0 } else { start }..lines.len());
@@ -700,8 +792,34 @@ impl App {
                 &mut lines,
                 plain("There are more packs than are listed here.".to_owned()),
             );
+            // The last pack brings this with it.
+            if let Some(focus) = focus.as_mut() {
+                if selected == rows.len().checked_sub(1) && lines.len() - focus.start <= page_size {
+                    focus.end = lines.len();
+                }
+            }
         }
         (title, lines, focus)
+    }
+}
+
+/// Number the packs that would otherwise have the same title in the same
+/// place, such as two unnamed packs of one room. What else a row says can
+/// change, so it does not tell them apart.
+fn number_lookalikes(rows: &mut [PackRow]) {
+    let look = |row: &PackRow| (row.section, row.title.clone(), row.place.clone());
+    let mut totals: HashMap<_, usize> = HashMap::new();
+    for row in rows.iter() {
+        *totals.entry(look(row)).or_default() += 1;
+    }
+    let mut numbers: HashMap<_, usize> = HashMap::new();
+    for row in rows {
+        let look = look(row);
+        if totals[&look] > 1 {
+            let number = numbers.entry(look).or_default();
+            *number += 1;
+            row.title = format!("{} (pack {number})", row.title);
+        }
     }
 }
 

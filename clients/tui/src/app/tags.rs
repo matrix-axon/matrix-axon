@@ -130,14 +130,16 @@ impl App {
 
     /// What `/unpin <target>` names: a listed room, or else a pinned pack room.
     /// That may have been pinned before Axon hid such rooms, or in another
-    /// client, and it has no row to unpin it from.
+    /// client, and it has no row to unpin it from. Its whole name goes before
+    /// the start of a listed room's.
     fn resolve_unpin_target(&self, target: &str) -> RoomTargetResolution {
-        let listed = self.resolve_room_target(target);
+        let target = target.trim();
         // A number is a row in the list.
-        if listed != RoomTargetResolution::Missing || target.trim().parse::<usize>().is_ok() {
-            return listed;
+        if target.parse::<usize>().is_ok() {
+            return self.resolve_room_target(target);
         }
         let account = self.active_account_filter();
+        let listed = self.eligible_room_indices(account);
         let hidden: Vec<usize> = self
             .rooms
             .rooms
@@ -150,7 +152,12 @@ impl App {
             })
             .map(|(index, _)| index)
             .collect();
-        self.resolve_room_name(target.trim(), &hidden)
+        self.resolve_whole_room_name(target, &listed)
+            .or_else(|| self.resolve_whole_room_name(target, &hidden))
+            .unwrap_or_else(|| match self.resolve_room_name(target, &listed) {
+                RoomTargetResolution::Missing => self.resolve_room_name(target, &hidden),
+                found => found,
+            })
     }
 
     /// Resolve the room a `/pin`/`/unpin` request targets: the explicit argument
