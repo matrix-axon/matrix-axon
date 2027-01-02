@@ -2140,7 +2140,13 @@ export function RoomPage() {
         }
         return true
       }
-      const targetRoom = resolveCommandRoom(commandRooms(), command.target)
+      // A pack room favourited before Axon hid it, or in another client, can
+      // still be unpinned by name. A listed room of that name comes first.
+      const targetRoom =
+        resolveCommandRoom(commandRooms(), command.target) ??
+        (command.kind === 'unpin'
+          ? resolveCommandRoom(accountRooms, command.target)
+          : null)
       if (targetRoom === null) {
         commandTimeline.error.value = `room not found: ${command.target}`
         return false

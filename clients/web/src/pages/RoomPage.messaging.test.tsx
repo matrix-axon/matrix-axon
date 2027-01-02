@@ -3391,6 +3391,50 @@ describe('room command', () => {
     )
   })
 
+  it('/unpin finds a favourite pack room by name, after any listed room (ADR 0156)', async () => {
+    const row = (room_id: string, name: string, room_type: string | null) => ({
+      account_id: ACCOUNT,
+      account_user_id: OWN_USER,
+      room_id,
+      name,
+      room_type,
+      last_activity_ts: 0,
+      tags: [{ name: 'm.favourite', order: 0.5 }],
+    })
+    const pack = 'com.beeper.image_pack'
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            row(ROOM, 'Ops', null),
+            row('!packs:hs', 'Packs', pack),
+            row('!listed:hs', 'Stickers', null),
+            row('!hidden:hs', 'Stickers', pack),
+          ],
+        }),
+      ),
+    )
+    const { services, findByLabelText } = renderRoom([event('$root', 100)])
+    const textarea = (await findByLabelText(
+      'Message Ops',
+    )) as HTMLTextAreaElement
+    const favourites = () =>
+      services.rooms.rooms.value
+        .filter((room) => room.tags?.some((tag) => tag.name === 'm.favourite'))
+        .map((room) => room.room_id)
+    const run = (command: string) => {
+      fireEvent.input(textarea, { target: { value: command } })
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+    }
+
+    run('/unpin Packs')
+    await waitFor(() =>
+      expect(favourites()).toEqual([ROOM, '!listed:hs', '!hidden:hs']),
+    )
+    run('/unpin Stickers')
+    await waitFor(() => expect(favourites()).toEqual([ROOM, '!hidden:hs']))
+  })
+
   it('/lowpriority toggles, and on/off set, the current room', async () => {
     const { services, findByLabelText, findByText } = renderRoom([
       event('$root', 100),
