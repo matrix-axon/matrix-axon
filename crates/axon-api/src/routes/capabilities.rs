@@ -35,5 +35,6 @@ pub async fn get_capabilities(
         send_media_async: media_sends.is_some(),
         message_send_receipts: true,
         polls: true,
+        image_pack_management: true,
     })
 }

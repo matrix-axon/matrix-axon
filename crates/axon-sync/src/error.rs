@@ -47,6 +47,16 @@ pub enum GatewayError {
     #[error("room not found: {0}")]
     RoomNotFound(String),
 
+    /// The room has no image pack with the addressed state key, or it was
+    /// cleared.
+    #[error("no such image pack in room {0}")]
+    ImagePackNotFound(String),
+
+    /// A change to an image pack was refused before anything was written
+    /// (ADR 0156 section 5).
+    #[error(transparent)]
+    ImagePack(#[from] axon_core::image_pack::edit::PackError),
+
     /// The account is in the room, but neither matrix-sdk nor Axon holds an
     /// event of it, so there is nothing for a read receipt to name (ADR 0153).
     #[error("no events held for room: {0}")]

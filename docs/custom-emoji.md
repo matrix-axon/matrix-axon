@@ -26,7 +26,7 @@ If several locally valid canonical parents exist, the lexicographically lowest r
 Traversal stops at 16 ancestors or a cycle and marks the response partial if that prevents further traversal.
 An ancestor appears once, preserving its own source room ID and pack identities.
 All inherited packs share the existing pack and image budgets with personal and current-room packs.
-Creating or editing packs is outside this API.
+[Managing packs](#managing-packs) covers creating, editing and enabling them.
 
 ### Enabled packs
 
@@ -119,6 +119,7 @@ The connection also requests parent/child links, creation and power-level state,
 Since [ADR 0126](adr/0126-room-detail-acquisition-and-coverage.md) it also carries guest-access and server-ACL state for [room metadata](room-metadata.md#sync-coverage-and-remaining-acquisition), as connection `axon-state`.
 It does not request whole member lists; one-way claims without cached sender membership remain unverifiable.
 The projection retains existing timestamp guards and redaction/departure handling.
+A cleared pack, or one the SDK cannot parse, is persisted as it is, since this connection is the only one that delivers it.
 Space parent and child clears with `{}` are persisted unchanged; an absent `via` removes the relationship.
 The account run owns, cancels, and joins this worker before restart, preventing duplicate workers and retained SDK clients.
 Each long poll has a 30-second server wait and 90-second client/outer deadline.
@@ -170,6 +171,96 @@ The optional `shortcode` requires a valid MXC key and is written as top-level me
 The key alone determines reaction grouping and withdrawal.
 Requests without `shortcode` send the MXC annotation key without a display-name field, so independently distributed clients can upgrade separately.
 Receiving clients may show a generic custom-reaction label when no display name is available; omitting the name does not change grouping or withdrawal.
+
+## Managing packs
+
+These routes create, edit and enable packs ([ADR 0156](adr/0156-image-pack-management.md) sections 1, 2, 5 and 6).
+A client uses them only when `GET /v1/capabilities` has `image_pack_management: true`.
+All are under `/v1/accounts/{account_id}`:
+
+| Route                                 | What it does                                                                        |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| `GET /image-packs`                    | Every pack the account can use, and the enabled ones that are not available         |
+| `POST /image-packs`                   | Creates a pack in a room, or for the user alone                                     |
+| `POST /image-packs/images`            | Uploads a staged image for a pack and returns its `url` and `info`                  |
+| `PUT /image-packs/enabled`            | Offers a pack in every room, or stops                                               |
+| `GET /rooms/{room_id}/image-packs`    | A room's own packs, and whether the account may add one; one pack with `?state_key` |
+| `PATCH /rooms/{room_id}/image-packs`  | Edits a pack                                                                        |
+| `DELETE /rooms/{room_id}/image-packs` | Clears a pack, with `?state_key`                                                    |
+
+A pack is addressed by its room ID and state key.
+The state key may be the empty string, so it is always in the query or the body and never in the path.
+
+Lists are read from the sync cache and leave the images out; asking for one pack returns them.
+There, each image's `shortcode` is its exact key in the pack, outer whitespace included, because that is how an edit names it.
+`unusable_shortcodes` names the entries Axon cannot show, so that an editor can remove them.
+A pack whose content cannot be read at all is still listed, as `partial` and with no images, so that it can be deleted.
+`can_edit` and `can_add` come from the room's power levels as the SDK has them, and are false while the account is not connected.
+`can_edit` covers every form an edit would write.
+The homeserver has the last word, and a refusal is a `403`.
+
+### Editing a pack
+
+An edit names only what changes: text, `usage`, images to add or change, `rename`, and `remove`.
+Null clears a text field, and leaving it out keeps it.
+Axon reads the pack from the homeserver, applies the edit to that JSON and writes the result, one edit of a pack at a time.
+So people editing different images do not undo each other, and fields Axon does not know are kept.
+Another client's edit can still be lost if it lands between that read and write, since Matrix has no conditional write.
+
+Axon writes new packs as `m.room.image_pack` only.
+It edits an existing pack in the form it has: a legacy pack stays legacy, and a stable pack with a legacy copy has both written.
+The stable write decides the result, and a failure to update the copy is only logged.
+Changing a pack's `usage` also removes the usage that legacy packs keep on each image.
+
+Nothing is written when an edit is refused:
+
+| Status | Code                           | Meaning                                                                                                       |
+| ------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `400`  | `bad_request`                  | A shortcode is not 1 to 100 ASCII letters, digits, `-` or `_`, or a URL, name or description is not valid     |
+| `409`  | `image_pack_shortcode_taken`   | `shortcodes` lists names that already have another image, or more than one; send `replace: true` to take them |
+| `409`  | `image_pack_shortcode_missing` | `shortcodes` lists names to rename that the pack no longer has                                                |
+| `413`  | `image_pack_too_large`         | The pack would have more than 512 images, or its content would be over 60 KiB                                 |
+
+A pack that another client made larger can still be edited, as long as the edit does not add images or make it larger.
+Matrix limits an event to 64 KiB, so a pack with long names or descriptions can reach that before 512 images.
+
+Images are uploaded first, by staging each with `POST /media/uploads` and then calling `POST /image-packs/images`.
+Axon accepts PNG, JPEG, GIF and WebP by their bytes, whatever type was declared, up to 10 MiB and 16,384 pixels a side, and reads the dimensions itself.
+It checks that the file is complete and decodes it, or the first frame of an animation, and refuses one that takes more than 64 MiB decoded, which is about 22 megapixels.
+They are not encrypted, because everyone who can see the pack has to be able to load them.
+
+Deleting a pack stops enabling it for this account and then writes `{}`, since Matrix cannot remove a state event.
+A pack with a legacy copy needs permission for both, and the copy is cleared first.
+If either write fails, so does the request, and the pack is still listed and can be deleted again.
+
+### The user's own packs
+
+A pack created without a `room_id` is the user's own.
+All of them are in one private, unencrypted room of type `com.beeper.image_pack`, which Axon creates with the first one.
+They are always enabled.
+Leaving that room deletes them.
+
+Before adding a pack, Axon asks the homeserver for the room's join rule and members.
+If anyone else is joined or invited, or others could join, the pack goes to the next such room, or to a new one.
+If the homeserver does not answer, the request fails, and no room is created on a guess.
+
+`state_key` is a UUID that the client chooses and keeps when it retries.
+A retry returns the pack an earlier try made, as it is now, and finishes enabling it.
+One case remains: when the response to creating the room is lost and the retry comes before the new room has synced, there is a second room.
+
+### Enabling a pack
+
+Enabling makes the same change in `m.image_pack.rooms` and in the legacy `im.ponies.emote_rooms`, and keeps everything else each holds.
+If only the legacy list exists, the stable one starts as a copy of it.
+The stable write decides the result.
+Axon updates its own copy and sends `account_data.changed` after each write, so a read straight afterwards has the change.
+At most 256 packs can be enabled.
+With that many, creating a pack that would be enabled is a `400` and nothing is written.
+The one exception is another client filling the list while the pack is being created: the pack then exists without being enabled, and is listed as such.
+One that is no longer available can still be disabled; `unavailable` in `GET /image-packs` lists those.
+A pack that was just created is listed there too, with `joined: true`, until it has synced.
+
+`scripts/image-pack-test.sh` tests all of this against a real Synapse ([integration testing](integration-testing.md#image-packs-adr-0156)).
 
 ## Standalone stickers
 

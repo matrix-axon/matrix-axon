@@ -656,6 +656,8 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
     match error {
         GatewayError::Invalid(_)
         | GatewayError::PreviewsChanged
+        | GatewayError::ImagePackNotFound(_)
+        | GatewayError::ImagePack(_)
         | GatewayError::PushRulesChanged
         | GatewayError::NoEvents(_)
         | GatewayError::MediaNotFound(_) => F::permanent(code::INVALID),

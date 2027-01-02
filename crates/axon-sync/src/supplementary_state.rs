@@ -57,6 +57,19 @@ fn decode_state_event(raw: &str) -> serde_json::Result<(AnySyncStateEvent, serde
     let mut value: serde_json::Value = serde_json::from_str(raw)?;
     let event = match serde_json::from_str(raw) {
         Ok(event) => event,
+        // The SDK has no pack without `images`, and none with a malformed one.
+        // This connection is the only one to deliver a cleared pack, and readers
+        // judge the content themselves, so keep it as it is.
+        Err(_)
+            if value["type"]
+                .as_str()
+                .is_some_and(axon_core::image_pack::is_room_pack_type)
+                && value["content"].is_object() =>
+        {
+            let mut for_decode = value.clone();
+            for_decode["content"] = serde_json::json!({ "images": {} });
+            serde_json::from_value(for_decode)?
+        }
         Err(error) => {
             if !matches!(
                 value.get("type").and_then(serde_json::Value::as_str),
@@ -459,6 +472,28 @@ mod tests {
         result.expect(
             "supplementary sync commits and announces the current pin and subsequent unpin",
         );
+    }
+
+    /// A cleared pack, and one with an image the SDK cannot read, arrive as they
+    /// are. Dropping them would leave the pack before them in place.
+    #[test]
+    fn packs_the_sdk_rejects_keep_their_raw_content_and_identity() {
+        for kind in axon_core::image_pack::ROOM_PACK_TYPES {
+            for content in [
+                json!({}),
+                json!({"images":{"bad":{"url":3},"good":{"url":"mxc://localhost/good"}}}),
+                json!({"images":3}),
+            ] {
+                let raw = json!({"type":kind,"state_key":"k","sender":"@a:localhost",
+                    "event_id":"$pack:localhost","origin_server_ts":7,"content":content});
+                let (event, value) = decode_state_event(&raw.to_string()).unwrap();
+                assert_eq!(event.event_id(), "$pack:localhost");
+                assert_eq!(value, raw);
+            }
+        }
+        let raw = json!({"type":"m.room.image_pack","state_key":"k","sender":"@a:localhost",
+            "event_id":"$pack:localhost","origin_server_ts":7,"content":3});
+        assert!(decode_state_event(&raw.to_string()).is_err());
     }
 
     #[test]

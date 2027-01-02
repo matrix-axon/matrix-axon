@@ -11,6 +11,7 @@
 //! are [`SendError`], whose variants map 1:1 to HTTP status in
 //! [`response`](crate::response).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -41,6 +42,9 @@ pub enum SendError {
     PushRulesChanged,
     /// The addressed account or room doesn't exist / isn't joined. → `404`.
     NotFound(String),
+    /// A change to an image pack was refused before anything was written
+    /// (ADR 0156 section 5). → `400`, `409` or `413`.
+    ImagePack(axon_core::image_pack::edit::PackError),
     /// The account is in the room, but the server holds none of its events, so
     /// there is nothing to mark read (ADR 0153). → `409`.
     NoEvents,
@@ -442,6 +446,61 @@ pub trait RoomSettingsSender: Send + Sync {
         room_id: &str,
         direct: bool,
     ) -> Result<(), SendError>;
+}
+
+/// Writes image packs and the account's list of enabled ones (ADR 0156). Reads
+/// are the store's. Every write starts from the homeserver's current copy, and
+/// writes by this server to one pack or list take turns.
+#[async_trait]
+pub trait ImagePackSender: Send + Sync {
+    /// Create a pack, or return the one an earlier call with the same state key
+    /// made. Enables it if asked to, and always when it is the user's own.
+    async fn create(
+        &self,
+        account_id: Uuid,
+        pack: axon_core::image_pack::edit::NewPack,
+    ) -> Result<axon_core::image_pack::edit::WrittenPack, SendError>;
+
+    /// Apply `edit` to one pack.
+    async fn edit(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+        edit: axon_core::image_pack::edit::PackEdit,
+    ) -> Result<axon_core::image_pack::edit::WrittenPack, SendError>;
+
+    /// Stop enabling one pack for this account, then clear it for everyone.
+    async fn delete(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+    ) -> Result<(), SendError>;
+
+    /// Enable one pack in every room, or stop. The pack need not exist.
+    async fn set_enabled(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        state_key: &str,
+        enabled: bool,
+    ) -> Result<(), SendError>;
+
+    /// Upload a checked image, and return its `mxc://` URI.
+    async fn upload_image(
+        &self,
+        account_id: Uuid,
+        image: axon_core::image_pack::edit::PackUpload,
+    ) -> Result<String, SendError>;
+
+    /// What the account may write in each room, leaving out rooms where that is
+    /// not known. Never connects or asks the homeserver.
+    async fn permissions(
+        &self,
+        account_id: Uuid,
+        room_ids: &[String],
+    ) -> HashMap<String, axon_core::image_pack::edit::PackPermissions>;
 }
 
 /// Reads and writes a room's power levels (ADR 0068, M19e): role thresholds

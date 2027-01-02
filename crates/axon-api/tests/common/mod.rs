@@ -2477,6 +2477,20 @@ impl MediaProxy for ConfiguredMediaProxy {
 
 #[async_trait]
 impl StagedUploadService for StubUploads {
+    async fn claim_pack_image(
+        &self,
+        account_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<axon_core::image_pack::edit::PackUpload, StageUploadError> {
+        let upload = self.claim_upload(account_id, upload_id).await?;
+        Ok(axon_core::image_pack::edit::PackUpload {
+            bytes: upload.bytes,
+            mimetype: "image/png",
+            width: 2,
+            height: 1,
+        })
+    }
+
     async fn claim_send_thumbnail(
         &self,
         account_id: Uuid,

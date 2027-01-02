@@ -94,7 +94,7 @@ const ANCESTORS: &str = r#",
 // something was left out. PostgreSQL still expands the whole list, so the limit
 // comes before the numbering to keep only that many entries. The list names
 // state keys and not event types; SOURCES has already picked stable over legacy.
-const ENABLED: &str = r#",
+pub(crate) const ENABLED: &str = r#",
     enabled_list AS (
         SELECT content->'rooms' AS rooms FROM account_data
         WHERE account_id=$1 AND room_id=''
@@ -161,7 +161,7 @@ const INHERITANCE_DIAGNOSTICS: &str = r#",
 // Current room packs require positive membership. Stable tuples supersede
 // legacy tuples with the same state key, including when the stable tuple was
 // cleared/redacted. Personal account data never crosses account boundaries.
-const SOURCES: &str = ", sources AS ( \
+pub(crate) const SOURCES: &str = ", sources AS ( \
     SELECT rs.room_id,rs.event_type,rs.state_key,rs.event_id,rs.content \
     FROM room_state rs JOIN joined_rooms joined ON joined.room_id=rs.room_id \
     WHERE rs.account_id=$1 \
