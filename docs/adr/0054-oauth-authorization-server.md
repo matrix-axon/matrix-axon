@@ -689,8 +689,9 @@ Two rules replace that:
 
 - A token is reused only if it was exchanged, which is when `replaced_by` is set.
   A token revoked any other way is refused with `invalid_grant` and changes nothing else.
-- Reuse ends the session the token belongs to, identified by `session_id`, and deletes that session's push registrations.
-  Every rotation copies the session id, so this still covers the whole chain a stolen token came from.
+- Reuse ends the session the token belongs to and deletes that session's push registrations.
+  The session is found by following `replaced_by` from the replayed token, because the session id alone does not always cover the chain.
+  Rotation copies `session_id`, but rows older than that column were each backfilled with their own id, so a chain that crosses that upgrade has more than one.
 
 A thief who holds a token from one session gains nothing over the other sessions, so narrowing the cut does not weaken the response to theft.
 Access tokens already issued are still left to expire, as before.

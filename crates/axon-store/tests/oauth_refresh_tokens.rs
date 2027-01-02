@@ -434,6 +434,53 @@ async fn replaying_an_exchanged_token_ends_only_its_own_session() {
     cleanup_identity(&pool, identity.id).await;
 }
 
+/// Rows written before `session_id` existed were each backfilled with their own
+/// id, so a chain that crosses that migration does not share one. A replay from
+/// before it still ends the chain, and still only that chain.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn replaying_a_token_from_before_session_ids_still_ends_its_chain() {
+    let store = migrated_store().await;
+    let pool = store.pool().clone();
+    let identity = store
+        .bind_identity("google", &format!("backfill-{}", Uuid::new_v4()), None)
+        .await
+        .expect("bind identity");
+
+    let phone = sign_in(&store, identity.id, "shared-client").await;
+    let laptop = sign_in(&store, identity.id, "shared-client").await;
+    let phone_second = refresh(&store, &phone).await.expect("first rotation");
+    let phone_third = refresh(&store, &phone_second)
+        .await
+        .expect("second rotation");
+    // What 20261013180000_credential_session_id.sql did to existing rows.
+    sqlx_core::query::query(
+        "UPDATE oauth_refresh_tokens SET session_id = id WHERE oauth_identity_id = $1",
+    )
+    .bind(identity.id)
+    .execute(&pool)
+    .await
+    .expect("backfill");
+    let phone_live = refresh(&store, &phone_third)
+        .await
+        .expect("rotation after the migration");
+
+    assert_eq!(
+        refresh(&store, &phone).await,
+        Err(RedeemRefreshTokenError::Reused)
+    );
+    assert_eq!(
+        refresh(&store, &phone_live).await,
+        Err(RedeemRefreshTokenError::Revoked),
+        "the replay ends the chain across the backfill"
+    );
+    refresh(&store, &laptop)
+        .await
+        .expect("the other device stays signed in");
+
+    cleanup_identity(&pool, identity.id).await;
+}
+
 /// The sign-out loop of issue 1784. Both devices' sessions are ended, then one
 /// signs in again. The other still holds its dead token and presents it; that
 /// must not end the new session.

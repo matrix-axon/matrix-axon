@@ -191,7 +191,7 @@ impl Store {
         // (unknown, expired, revoked, or reused token), never on a successful
         // redemption's hot path.
         let existing = sqlx_core::query::query(
-            "SELECT revoked_at, expires_at, replaced_by, session_id \
+            "SELECT id, client_id, revoked_at, expires_at, replaced_by, session_id \
                FROM oauth_refresh_tokens WHERE hash = $1",
         )
         .bind(old_hash)
@@ -209,7 +209,7 @@ impl Store {
             // Retention is semantic, independent of a delayed/failed physical sweep.
             return Ok(Err(RedeemRefreshTokenError::NotFound));
         }
-        if revoked_at.is_some() {
+        if let Some(revoked_at) = revoked_at {
             // Only rotation sets `replaced_by`, so it is what separates a
             // replay from a token whose session was ended for it.
             if existing
@@ -218,43 +218,80 @@ impl Store {
             {
                 return Ok(Err(RedeemRefreshTokenError::Revoked));
             }
-            self.revoke_refresh_session(existing.try_get("session_id")?)
-                .await?;
+            let client_id: String = existing.try_get("client_id")?;
+            let session_id: Uuid = existing.try_get("session_id")?;
+            // The age separates a client that lost the response and retried
+            // (seconds) from one that went back to an old stored token.
+            tracing::warn!(
+                %session_id,
+                client_id,
+                exchanged_secs_ago = (Utc::now() - revoked_at).num_seconds(),
+                "refresh token replayed after it was exchanged; ending its session"
+            );
+            self.revoke_refresh_chain(existing.try_get("id")?).await?;
             return Ok(Err(RedeemRefreshTokenError::Reused));
         }
 
         Ok(Err(RedeemRefreshTokenError::Expired))
     }
 
-    /// End one session: revoke its active refresh token and delete its push
-    /// registrations in the same transaction. The reuse-detection response
-    /// (see [`redeem_refresh_token`](Self::redeem_refresh_token)).
+    /// End the session of an exchanged token: revoke the active refresh token
+    /// its chain leads to and delete that session's push registrations in the
+    /// same transaction. The reuse-detection response (see
+    /// [`redeem_refresh_token`](Self::redeem_refresh_token)).
+    ///
+    /// Rotation copies `session_id`, so a chain normally has one. Rows older
+    /// than that column were each backfilled with their own id, so a chain that
+    /// crosses the migration has several, and only `replaced_by` links them.
+    /// Following it finds them all. No later rotation can add another, and the
+    /// sweep removes no row after the presented one, because each was revoked
+    /// later than the one before it.
     ///
     /// The rows are locked before the `UPDATE` so that a rotation which commits
     /// during the wait has its replacement revoked too, as in
     /// [`end_sessions_in_tx`](Self::end_sessions_in_tx).
-    async fn revoke_refresh_session(&self, session_id: Uuid) -> Result<(), StoreError> {
+    async fn revoke_refresh_chain(&self, token_id: Uuid) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
         Self::lock_credentials(&mut tx).await?;
+        let chain = sqlx_core::query::query(
+            "WITH RECURSIVE chain AS ( \
+                 SELECT id, replaced_by, session_id \
+                   FROM oauth_refresh_tokens WHERE id = $1 \
+                 UNION \
+                 SELECT next.id, next.replaced_by, next.session_id \
+                   FROM oauth_refresh_tokens AS next \
+                   JOIN chain ON next.id = chain.replaced_by \
+             ) \
+             SELECT DISTINCT session_id FROM chain",
+        )
+        .bind(token_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let chain_sessions = chain
+            .iter()
+            .map(|row| row.try_get("session_id"))
+            .collect::<Result<Vec<Uuid>, _>>()?;
         sqlx_core::query::query(
             "SELECT id FROM oauth_refresh_tokens \
-              WHERE session_id = $1 AND revoked_at IS NULL \
+              WHERE session_id = ANY($1) AND revoked_at IS NULL \
                 FOR UPDATE",
         )
-        .bind(session_id)
+        .bind(&chain_sessions)
         .execute(&mut *tx)
         .await?;
         let revoked = sqlx_core::query::query(
             "UPDATE oauth_refresh_tokens SET revoked_at = now() \
-              WHERE session_id = $1 AND revoked_at IS NULL",
+              WHERE session_id = ANY($1) AND revoked_at IS NULL \
+              RETURNING session_id",
         )
-        .bind(session_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if revoked > 0 {
-            crate::push::delete_push_registrations_in_tx(&mut tx, &[session_id]).await?;
-        }
+        .bind(&chain_sessions)
+        .fetch_all(&mut *tx)
+        .await?;
+        let ended = revoked
+            .iter()
+            .map(|row| row.try_get("session_id"))
+            .collect::<Result<Vec<Uuid>, _>>()?;
+        crate::push::delete_push_registrations_in_tx(&mut tx, &ended).await?;
         tx.commit().await?;
         Ok(())
     }
