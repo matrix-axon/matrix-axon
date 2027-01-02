@@ -1,0 +1,69 @@
+diff --git a/src/encryption/backups/mod.rs b/src/encryption/backups/mod.rs
+index b5f90aa00c..db8d12ac00 100644
+--- a/src/encryption/backups/mod.rs
++++ b/src/encryption/backups/mod.rs
+@@ -52,7 +52,7 @@ pub mod futures;
+     serde::Raw,
+ };
+ use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+-use tracing::{Span, error, info, instrument, trace, warn};
++use tracing::{Span, debug, error, info, instrument, trace, warn};
+ 
+ pub mod futures;
+ pub(crate) mod types;
+@@ -563,14 +563,20 @@ async fn handle_downloaded_room_keys(
+         let mut decrypted_room_keys: Vec<_> = Vec::new();
+ 
+         for (room_id, room_keys) in backed_up_keys.rooms {
++            let total = room_keys.sessions.len();
++            let mut skipped = 0_usize;
++            let mut first_error = None;
++
+             for (session_id, room_key) in room_keys.sessions {
+                 let room_key = match room_key.deserialize() {
+                     Ok(k) => k,
+                     Err(e) => {
+-                        warn!(
++                        debug!(
+                             "Couldn't deserialize a room key we downloaded from backups, session \
+                              ID: {session_id}, error: {e:?}"
+                         );
++                        skipped += 1;
++                        first_error.get_or_insert_with(|| e.to_string());
+                         continue;
+                     }
+                 };
+@@ -579,10 +585,12 @@ async fn handle_downloaded_room_keys(
+                     match backup_decryption_key.decrypt_session_data(room_key.session_data) {
+                         Ok(k) => k,
+                         Err(e) => {
+-                            warn!(
++                            debug!(
+                                 "Couldn't decrypt a room key we downloaded from backups, session \
+                                  ID: {session_id}, error: {e:?}"
+                             );
++                            skipped += 1;
++                            first_error.get_or_insert_with(|| e.to_string());
+                             continue;
+                         }
+                     };
+@@ -593,6 +601,19 @@ async fn handle_downloaded_room_keys(
+                     room_key,
+                 ));
+             }
++
++            if let Some(first_error) = first_error {
++                // A target of its own, so that a filter that mutes this module
++                // doesn't hide that messages will stay undecryptable.
++                warn!(
++                    target: "matrix_sdk::encryption::backup_import",
++                    %room_id,
++                    skipped,
++                    total,
++                    first_error,
++                    "Skipped room keys from the backup that couldn't be read"
++                );
++            }
+         }
+ 
+         let result = olm_machine

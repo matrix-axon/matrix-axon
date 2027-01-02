@@ -12,8 +12,13 @@ use axum::{
     Json, Router,
 };
 use matrix_sdk::{
-    authentication::matrix::MatrixSession, cross_process_lock::CrossProcessLockConfig,
-    ruma::api::MatrixVersion, SessionMeta, SessionTokens,
+    authentication::matrix::MatrixSession,
+    cross_process_lock::CrossProcessLockConfig,
+    ruma::{
+        api::MatrixVersion,
+        serde::{base64::Standard, Base64},
+    },
+    SessionMeta, SessionTokens,
 };
 use matrix_sdk_base::{
     crypto::{
@@ -21,7 +26,8 @@ use matrix_sdk_base::{
         store::{types::Changes, MemoryStore},
         types::EventEncryptionAlgorithm,
         vodozemac::{
-            megolm::GroupSession, Curve25519PublicKey, Curve25519SecretKey, Ed25519SecretKey,
+            megolm::GroupSession, pk_encryption::PkEncryption, Curve25519PublicKey,
+            Curve25519SecretKey, Ed25519SecretKey,
         },
     },
     store::StoreConfig,
@@ -75,6 +81,35 @@ impl StoredVersion {
             .unwrap();
         self.sessions
             .insert(session.session_id().to_owned(), json!(entry));
+        self
+    }
+
+    /// `session` as gomuks uploaded it until May 2025: the list of devices
+    /// that forwarded it is `null` instead of empty.
+    async fn with_null_chain(
+        mut self,
+        key: &BackupDecryptionKey,
+        session: &InboundGroupSession,
+    ) -> Self {
+        let mut room_key = json!(session.to_backup().await);
+        room_key["forwarding_curve25519_key_chain"] = Value::Null;
+        let public_key =
+            Curve25519PublicKey::from_base64(&key.megolm_v1_public_key().to_base64()).unwrap();
+        let message = PkEncryption::from_key(public_key)
+            .encrypt(room_key.to_string().as_bytes())
+            .unwrap();
+        let encode = |bytes| Base64::<Standard>::new(bytes).encode();
+        let entry = json!({
+            "first_message_index": 0,
+            "forwarded_count": 0,
+            "is_verified": false,
+            "session_data": {
+                "ciphertext": encode(message.ciphertext),
+                "mac": encode(message.mac),
+                "ephemeral": message.ephemeral_key.to_base64(),
+            }
+        });
+        self.sessions.insert(session.session_id().to_owned(), entry);
         self
     }
 
@@ -497,6 +532,104 @@ async fn unusable_entries_and_entries_not_returned_are_unverified() {
     let coverage = fixture.inspect().await.coverage;
     assert_eq!(coverage.outcome(), BackupCoverageOutcome::Uncertain);
     assert_eq!(counts(&coverage.versions[0]), [1, 0, 0, 3 + 4]);
+}
+
+/// Issue 1781: the SDK skipped such a key, so its messages stayed undecryptable
+/// although the backup had it.
+#[tokio::test]
+async fn a_key_with_a_null_forwarding_chain_is_read_and_imported() {
+    let key = BackupDecryptionKey::new();
+    let absent = session();
+    let version = StoredVersion::new(&key)
+        .with_null_chain(&key, &absent)
+        .await;
+    let fixture = Fixture::new([(1, version)]).await;
+    fixture.use_key(&key, "1").await;
+
+    let coverage = fixture.inspect().await.coverage;
+    assert_eq!(counts(&coverage.versions[0]), [0, 1, 0, 0]);
+    assert!(coverage.can_import());
+
+    fixture
+        .client
+        .encryption()
+        .backups()
+        .download_room_keys_for_room(&room())
+        .await
+        .unwrap();
+    let imported = fixture
+        .store
+        .get_inbound_group_session(&room(), absent.session_id())
+        .await
+        .unwrap()
+        .expect("the key was imported");
+    assert_eq!(imported.first_known_index(), 0);
+}
+
+#[derive(Clone, Default)]
+struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLogs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The default filter mutes the SDK's own backup module, where issue 1781 went
+/// unnoticed. One line per room must get through it, and no line per key.
+#[tokio::test]
+async fn skipped_backup_keys_log_one_line_per_room_under_the_default_filter() {
+    let key = BackupDecryptionKey::new();
+    let other = BackupDecryptionKey::new();
+    let version = StoredVersion::new(&key)
+        .with(&key, &session())
+        .await
+        .with(&other, &session())
+        .await
+        .with(&other, &session())
+        .await;
+    let fixture = Fixture::new([(1, version)]).await;
+    fixture.use_key(&key, "1").await;
+
+    // A second, inert dispatcher keeps a parallel test's callsite interest
+    // from hiding events from this capture.
+    let _inert = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let config: axon_core::config::LogConfig = serde_json::from_str("{}").unwrap();
+    let captured = CapturedLogs::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::new(config.level))
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    fixture
+        .client
+        .encryption()
+        .backups()
+        .download_room_keys_for_room(&room())
+        .await
+        .unwrap();
+    drop(guard);
+
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = logs.lines().filter(|line| line.contains("WARN")).collect();
+    assert_eq!(lines.len(), 1, "{logs}");
+    for field in [
+        "Skipped room keys from the backup",
+        &format!("room_id={ROOM}"),
+        "skipped=2",
+        "total=3",
+        "first_error=",
+    ] {
+        assert!(lines[0].contains(field), "{field} not in {logs}");
+    }
 }
 
 #[tokio::test]

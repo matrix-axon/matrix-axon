@@ -293,3 +293,32 @@ Axon uses it to persist the repair IDs for issue [1176](https://github.com/matri
 A hook error leaves the position available for replay.
 On an SDK upgrade, run `cargo test -p axon-sync --lib live_write_gap -- --ignored` against a disposable Postgres database.
 Remove this patch when the SDK exposes an equivalent fallible checkpoint boundary.
+
+## Room keys with a null forwarding chain
+
+Apply `null-forwarding-chain-crypto.patch` after `verification-replies-crypto.patch` in the crypto crate.
+It changes `src/types/mod.rs` and adds a test to `src/olm/group_sessions/mod.rs`.
+
+Gomuks wrote `"forwarding_curve25519_key_chain": null` into key backups from October 2024 to May 2025.
+The stock 0.21.0 crate accepts a missing list but not `null`, so it skips the key and its messages stay undecryptable ([issue 1781](https://github.com/matrix-axon/matrix-axon/issues/1781)).
+The patch reads `null` as an empty list, in backups, key exports and forwarded room keys.
+The list only says which devices forwarded the key, and decryption does not use it.
+
+Upstream issue [7629](https://github.com/matrix-org/matrix-rust-sdk/issues/7629) reports the same problem and suggests the same change.
+Run `cargo test -p axon-sync --lib a_key_with_a_null_forwarding_chain` to check Axon.
+Remove the patch once a released SDK passes that test without it.
+
+## Skipped backup keys in the log
+
+Apply `backup-skipped-keys-sdk.patch` after `matrix-sdk-sliding-sync-pre-checkpoint.patch` in the SDK crate.
+It changes `src/encryption/backups/mod.rs`.
+
+The stock 0.21.0 crate logs a warning for each downloaded key that it cannot read.
+One account can have hundreds, so Axon's default log filter mutes that module, and issue 1781 went unnoticed.
+With the patch, each download logs one warning per room that has such keys, with their number and the first error.
+The warning has its own target, `matrix_sdk::encryption::backup_import`, so configurations that already mute the module still show it.
+The line for each key is now logged at debug level.
+
+No upstream issue was found.
+Run `cargo test -p axon-sync --lib skipped_backup_keys` to check Axon.
+Remove the patch once a released SDK reports skipped keys in a summary, and check then that the default filter shows it.

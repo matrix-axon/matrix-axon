@@ -312,11 +312,15 @@ to_base64!(Curve25519PublicKey, serialize_curve_key);
 from_base64!(Ed25519PublicKey, deserialize_ed25519_key);
 to_base64!(Ed25519PublicKey, serialize_ed25519_key);
 
+/// Deserialize a list of Curve25519 keys, reading `null` as an empty list.
+///
+/// Some clients wrote `null` for an empty forwarding chain into their key
+/// backups.
 pub(crate) fn deserialize_curve_key_vec<'de, D>(de: D) -> Result<Vec<Curve25519PublicKey>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let keys: Vec<String> = Deserialize::deserialize(de)?;
+    let keys = Option::<Vec<String>>::deserialize(de)?.unwrap_or_default();
     let keys: Result<Vec<Curve25519PublicKey>, KeyError> =
         keys.iter().map(|k| Curve25519PublicKey::from_base64(k)).collect();
 
