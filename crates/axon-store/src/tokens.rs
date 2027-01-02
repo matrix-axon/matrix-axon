@@ -527,12 +527,11 @@ impl Store {
     /// Revoke every active refresh token for one identity and client, so no
     /// session of that client can renew itself.
     ///
-    /// Nothing ties an access token to the one refresh chain that minted it,
-    /// only to its identity and client, so this is the narrowest cut there
-    /// is: it ends every session that client holds for that identity, which
-    /// is also what refresh-token reuse detection does. Access tokens those
-    /// sessions already hold are not touched and run out on their own, within
-    /// the access-token lifetime.
+    /// This is the width ADR 0109 gives an explicit revoke: every session that
+    /// client holds for that identity. Refresh-token reuse detection is
+    /// narrower and ends only the replayed token's own session (ADR 0054,
+    /// amended). Access tokens those sessions already hold are not touched and
+    /// run out on their own, within the access-token lifetime.
     ///
     /// Two statements on purpose. A rotation in flight holds its old row's
     /// lock and has already inserted the replacement, which a single `UPDATE`

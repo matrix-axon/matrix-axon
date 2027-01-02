@@ -183,9 +183,8 @@ pub async fn redeem_authorization_code(
 }
 
 /// Redeem a refresh token: single-use with rotation. On reuse of an
-/// already-rotated token, [`Store::redeem_refresh_token`] has already revoked
-/// every other active refresh token for that identity+client as a side
-/// effect — this just surfaces the rejection.
+/// already-rotated token, [`Store::redeem_refresh_token`] has already ended
+/// that token's session as a side effect — this just surfaces the rejection.
 pub async fn redeem_refresh_token(
     store: &Store,
     runtime: &OAuthRuntime,
@@ -211,7 +210,12 @@ pub async fn redeem_refresh_token(
         }
         Err(RedeemRefreshTokenError::Reused) => {
             return Err(TokenError::InvalidGrant(
-                "refresh token already used; all sessions for this client revoked",
+                "refresh token already used; its session revoked",
+            ))
+        }
+        Err(RedeemRefreshTokenError::Revoked) => {
+            return Err(TokenError::InvalidGrant(
+                "refresh token's session has ended",
             ))
         }
     };
