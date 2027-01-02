@@ -6,11 +6,15 @@
 //!
 //! Redeeming a refresh token is single-use-with-rotation: the presented token
 //! is revoked and a fresh one is minted in its place ([`redeem`](Store::redeem_refresh_token)).
-//! Redeeming an *already-revoked* token is reuse — a theft/replay signal — and
-//! revokes every other active refresh token for that identity+client in one
-//! statement (not a chain-walk): the simplest correct response, and an
-//! acceptable "sign this client out everywhere" blast radius for a
-//! single-owner server.
+//! Redeeming a token that was *already exchanged* is reuse — a theft/replay
+//! signal — and ends the session that token belongs to. Other sessions of the
+//! same identity and client are left alone: a replayed token says nothing about
+//! a chain it was never part of.
+//!
+//! A token revoked without being exchanged is not reuse. Its session was ended
+//! by something else, and the device holding it has not heard yet. It is
+//! refused with no side effect. Counting it as reuse would let every signed-out
+//! device sign out the others when it next refreshes.
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx_core::row::Row;
@@ -41,10 +45,13 @@ pub struct RotatedRefreshToken {
 pub enum RedeemRefreshTokenError {
     /// No row matches the presented token at all.
     NotFound,
-    /// The presented token was valid once but has already been
-    /// rotated/revoked — reuse. Every active refresh token for the same
-    /// identity+client has been revoked as a side effect of detecting this.
+    /// The presented token was already exchanged for a replacement — reuse.
+    /// Its session's active refresh token has been revoked as a side effect of
+    /// detecting this.
     Reused,
+    /// The presented token was revoked without ever being exchanged, because
+    /// its session was ended. Nothing else is revoked.
+    Revoked,
     /// The row matched but has passed its own `expires_at`.
     Expired,
 }
@@ -129,9 +136,9 @@ impl Store {
     /// and insert its replacement in one statement, returning the new row's
     /// id. If the presented hash doesn't match a currently-active row, falls
     /// back to a plain lookup to distinguish "no such token"
-    /// ([`RedeemRefreshTokenError::NotFound`]) from "already
-    /// revoked/rotated" ([`RedeemRefreshTokenError::Reused`], which also
-    /// revokes the identity+client's other active refresh tokens) or
+    /// ([`RedeemRefreshTokenError::NotFound`]) from "already exchanged"
+    /// ([`RedeemRefreshTokenError::Reused`], which also ends the token's
+    /// session), "session ended" ([`RedeemRefreshTokenError::Revoked`]) or
     /// "expired" ([`RedeemRefreshTokenError::Expired`]).
     ///
     /// Schedules best-effort cleanup of long-dead rows — see
@@ -181,10 +188,10 @@ impl Store {
 
         // The conditional rotation matched nothing: find out why. A plain
         // lookup here is fine — this only runs on the already-wrong path
-        // (unknown, expired, or reused token), never on a successful
+        // (unknown, expired, revoked, or reused token), never on a successful
         // redemption's hot path.
         let existing = sqlx_core::query::query(
-            "SELECT revoked_at, expires_at, oauth_identity_id, client_id \
+            "SELECT id, client_id, revoked_at, expires_at, replaced_by, session_id \
                FROM oauth_refresh_tokens WHERE hash = $1",
         )
         .bind(old_hash)
@@ -202,36 +209,95 @@ impl Store {
             // Retention is semantic, independent of a delayed/failed physical sweep.
             return Ok(Err(RedeemRefreshTokenError::NotFound));
         }
-        if revoked_at.is_some() {
-            let oauth_identity_id: Uuid = existing.try_get("oauth_identity_id")?;
+        if let Some(revoked_at) = revoked_at {
+            // Only rotation sets `replaced_by`, so it is what separates a
+            // replay from a token whose session was ended for it.
+            if existing
+                .try_get::<Option<Uuid>, _>("replaced_by")?
+                .is_none()
+            {
+                return Ok(Err(RedeemRefreshTokenError::Revoked));
+            }
             let client_id: String = existing.try_get("client_id")?;
-            self.revoke_refresh_tokens_for_identity_client(oauth_identity_id, &client_id)
-                .await?;
+            let session_id: Uuid = existing.try_get("session_id")?;
+            // The age separates a client that lost the response and retried
+            // (seconds) from one that went back to an old stored token.
+            tracing::warn!(
+                %session_id,
+                client_id,
+                exchanged_secs_ago = (Utc::now() - revoked_at).num_seconds(),
+                "refresh token replayed after it was exchanged; ending its session"
+            );
+            self.revoke_refresh_chain(existing.try_get("id")?).await?;
             return Ok(Err(RedeemRefreshTokenError::Reused));
         }
 
         Ok(Err(RedeemRefreshTokenError::Expired))
     }
 
-    /// Revoke every currently-active refresh token for one identity+client
-    /// pair, and delete push registrations for those sessions, in one
-    /// statement. The reuse-detection response (see
-    /// [`redeem_refresh_token`](Self::redeem_refresh_token)); also usable
-    /// directly by a future "sign out this client" management action.
-    /// Returns how many refresh tokens were revoked.
-    pub async fn revoke_refresh_tokens_for_identity_client(
-        &self,
-        oauth_identity_id: Uuid,
-        client_id: &str,
-    ) -> Result<u64, StoreError> {
-        self.revoke_refresh_sessions(oauth_identity_id, Some(client_id))
-            .await
+    /// End the session of an exchanged token: revoke the active refresh token
+    /// its chain leads to and delete that session's push registrations in the
+    /// same transaction. The reuse-detection response (see
+    /// [`redeem_refresh_token`](Self::redeem_refresh_token)).
+    ///
+    /// Rotation copies `session_id`, so a chain normally has one. Rows older
+    /// than that column were each backfilled with their own id, so a chain that
+    /// crosses the migration has several, and only `replaced_by` links them.
+    /// Following it finds them all. No later rotation can add another, and the
+    /// sweep removes no row after the presented one, because each was revoked
+    /// later than the one before it.
+    ///
+    /// The rows are locked before the `UPDATE` so that a rotation which commits
+    /// during the wait has its replacement revoked too, as in
+    /// [`end_sessions_in_tx`](Self::end_sessions_in_tx).
+    async fn revoke_refresh_chain(&self, token_id: Uuid) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        Self::lock_credentials(&mut tx).await?;
+        let chain = sqlx_core::query::query(
+            "WITH RECURSIVE chain AS ( \
+                 SELECT id, replaced_by, session_id \
+                   FROM oauth_refresh_tokens WHERE id = $1 \
+                 UNION \
+                 SELECT next.id, next.replaced_by, next.session_id \
+                   FROM oauth_refresh_tokens AS next \
+                   JOIN chain ON next.id = chain.replaced_by \
+             ) \
+             SELECT DISTINCT session_id FROM chain",
+        )
+        .bind(token_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let chain_sessions = chain
+            .iter()
+            .map(|row| row.try_get("session_id"))
+            .collect::<Result<Vec<Uuid>, _>>()?;
+        sqlx_core::query::query(
+            "SELECT id FROM oauth_refresh_tokens \
+              WHERE session_id = ANY($1) AND revoked_at IS NULL \
+                FOR UPDATE",
+        )
+        .bind(&chain_sessions)
+        .execute(&mut *tx)
+        .await?;
+        let revoked = sqlx_core::query::query(
+            "UPDATE oauth_refresh_tokens SET revoked_at = now() \
+              WHERE session_id = ANY($1) AND revoked_at IS NULL \
+              RETURNING session_id",
+        )
+        .bind(&chain_sessions)
+        .fetch_all(&mut *tx)
+        .await?;
+        let ended = revoked
+            .iter()
+            .map(|row| row.try_get("session_id"))
+            .collect::<Result<Vec<Uuid>, _>>()?;
+        crate::push::delete_push_registrations_in_tx(&mut tx, &ended).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Revoke every currently-active refresh token for one identity, across
-    /// *every* client — broader than
-    /// [`revoke_refresh_tokens_for_identity_client`](Self::revoke_refresh_tokens_for_identity_client),
-    /// which is scoped to a single client's reuse-detection blast radius.
+    /// every client.
     /// Registrations for those sessions are deleted in the same transaction.
     /// Leaves the identity bound. Unbinding uses
     /// [`delete_identity`](Self::delete_identity) to remove these rows and
@@ -240,21 +306,11 @@ impl Store {
         &self,
         oauth_identity_id: Uuid,
     ) -> Result<u64, StoreError> {
-        self.revoke_refresh_sessions(oauth_identity_id, None).await
-    }
-
-    /// Lock the active refresh rows, revoke them, and delete their push
-    /// registrations. `client_id` of `None` covers every client. Locking the
-    /// rows first includes a rotation that commits during the wait, and the
-    /// credential lock keeps a registration PUT from inserting after the delete.
-    async fn revoke_refresh_sessions(
-        &self,
-        oauth_identity_id: Uuid,
-        client_id: Option<&str>,
-    ) -> Result<u64, StoreError> {
+        // The credential lock keeps a registration PUT from inserting after
+        // the delete.
         let mut tx = self.pool.begin().await?;
         Self::lock_credentials(&mut tx).await?;
-        let session_ids = Self::end_sessions_in_tx(&mut tx, oauth_identity_id, client_id).await?;
+        let session_ids = Self::end_sessions_in_tx(&mut tx, oauth_identity_id, None).await?;
         let revoked = u64::try_from(session_ids.len()).unwrap_or(0);
         crate::push::delete_push_registrations_in_tx(&mut tx, &session_ids).await?;
         tx.commit().await?;

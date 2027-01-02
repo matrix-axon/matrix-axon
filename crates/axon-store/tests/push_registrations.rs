@@ -105,7 +105,7 @@ fn session(id: Uuid) -> OAuthSession {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn rotation_keeps_a_registration_and_reuse_deletes_that_clients_sessions() {
+async fn rotation_keeps_a_registration_and_reuse_deletes_only_that_sessions() {
     let store = migrated_store().await;
     let pool = raw_pool().await;
     let identity = store
@@ -260,13 +260,21 @@ async fn rotation_keeps_a_registration_and_reuse_deletes_that_clients_sessions()
     assert_eq!(rotated.session_id, session_a);
     assert_eq!(session_of(&pool, reg_a).await, Some(session_a));
 
-    let revoked = store
-        .revoke_refresh_tokens_for_identity_client(identity.id, "client-a")
+    let replayed = store
+        .redeem_refresh_token(
+            &refresh_a,
+            Uuid::new_v4(),
+            &format!("hash-a3-{}", Uuid::new_v4()),
+            future,
+        )
         .await
-        .expect("reuse");
-    assert!(revoked >= 2, "session A after rotation and session B");
+        .expect("replay");
+    assert!(matches!(
+        replayed,
+        Err(axon_store::RedeemRefreshTokenError::Reused)
+    ));
     assert_eq!(session_of(&pool, reg_a).await, None);
-    assert_eq!(session_of(&pool, reg_b).await, None);
+    assert_eq!(session_of(&pool, reg_b).await, Some(session_b));
     assert_eq!(
         session_of(&pool, reg_other).await,
         Some(session_other_client)
@@ -276,6 +284,7 @@ async fn rotation_keeps_a_registration_and_reuse_deletes_that_clients_sessions()
         Some(kept_refresh_session)
     );
 
+    delete_registration(&pool, reg_b).await;
     delete_registration(&pool, reg_other).await;
     delete_registration(&pool, reg_kept).await;
     delete_identity(&pool, identity.id).await;

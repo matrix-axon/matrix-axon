@@ -440,8 +440,7 @@ A row with `replaced_by` set was rotated.
 #604 does not delete registrations for that.
 The new refresh token and the new access token carry the same session id.
 Registrations are deleted only when the session is actually ended: an explicit revoke, reuse detection, or unbinding the identity.
-Reuse detection calls `revoke_refresh_tokens_for_identity_client`, which revokes every active refresh token for that identity and client.
-That ends the person's other sessions on that client as well, and their registrations are deleted with those sessions.
+Reuse detection ends only the session the replayed token belongs to (ADR 0054, amended 2027-01-01), so the person's other devices keep their registrations.
 For a non-expiring credential, the deleting transaction is the one that sets `revoked_at` on that token.
 
 A credential row is live when `revoked_at` is null and (`expires_at` is null or `expires_at` is still in the future).

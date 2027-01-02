@@ -1,6 +1,6 @@
-//! DB-gated tests for the `oauth_refresh_tokens` opportunistic sweep
+//! DB-gated tests for `oauth_refresh_tokens`: the opportunistic sweep
 //! ([issue 291](https://github.com/) — the table retained every
-//! rotated/revoked row forever).
+//! rotated/revoked row forever), and how far a refused token reaches.
 //!
 //! ```sh
 //! docker compose up -d postgres
@@ -9,7 +9,7 @@
 
 mod common;
 
-use axon_store::OAuthSession;
+use axon_store::{OAuthSession, RedeemRefreshTokenError, Store};
 use chrono::{Duration, Utc};
 use common::migrated_store;
 use sqlx_postgres::PgPool;
@@ -369,5 +369,148 @@ async fn blocked_background_sweep_does_not_block_auth_and_respects_shared_cooldo
     // would be zero instead of one.
     assert_eq!(store.delete_stale_refresh_tokens().await.unwrap(), 1);
     common::cleanup_account(&pool, account).await;
+    cleanup_identity(&pool, identity.id).await;
+}
+
+/// Sign in on one device: a fresh session for `client`. Returns the hash of
+/// its refresh token.
+async fn sign_in(store: &Store, oauth_identity_id: Uuid, client: &str) -> String {
+    let hash = format!("device-{}", Uuid::new_v4());
+    store
+        .issue_refresh_token(
+            &hash,
+            oauth_identity_id,
+            client,
+            Utc::now() + Duration::days(30),
+            OAuthSession {
+                session_id: Uuid::new_v4(),
+                authenticated_at: None,
+            },
+        )
+        .await
+        .expect("sign in");
+    hash
+}
+
+/// Redeem `hash`, returning the hash of its replacement.
+async fn refresh(store: &Store, hash: &str) -> Result<String, RedeemRefreshTokenError> {
+    let next = format!("device-{}", Uuid::new_v4());
+    store
+        .redeem_refresh_token(hash, Uuid::new_v4(), &next, Utc::now() + Duration::days(30))
+        .await
+        .expect("redeem call succeeds")
+        .map(|_| next)
+}
+
+/// Two devices share a client id. A replay on one ends that one's session and
+/// leaves the other signed in.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn replaying_an_exchanged_token_ends_only_its_own_session() {
+    let store = migrated_store().await;
+    let pool = store.pool().clone();
+    let identity = store
+        .bind_identity("google", &format!("reuse-{}", Uuid::new_v4()), None)
+        .await
+        .expect("bind identity");
+
+    let phone = sign_in(&store, identity.id, "shared-client").await;
+    let laptop = sign_in(&store, identity.id, "shared-client").await;
+    let phone_next = refresh(&store, &phone).await.expect("phone rotates");
+
+    assert_eq!(
+        refresh(&store, &phone).await,
+        Err(RedeemRefreshTokenError::Reused)
+    );
+    assert_eq!(
+        refresh(&store, &phone_next).await,
+        Err(RedeemRefreshTokenError::Revoked),
+        "a replay still ends the chain the token belongs to"
+    );
+    refresh(&store, &laptop)
+        .await
+        .expect("the other device stays signed in");
+
+    cleanup_identity(&pool, identity.id).await;
+}
+
+/// Rows written before `session_id` existed were each backfilled with their own
+/// id, so a chain that crosses that migration does not share one. A replay from
+/// before it still ends the chain, and still only that chain.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn replaying_a_token_from_before_session_ids_still_ends_its_chain() {
+    let store = migrated_store().await;
+    let pool = store.pool().clone();
+    let identity = store
+        .bind_identity("google", &format!("backfill-{}", Uuid::new_v4()), None)
+        .await
+        .expect("bind identity");
+
+    let phone = sign_in(&store, identity.id, "shared-client").await;
+    let laptop = sign_in(&store, identity.id, "shared-client").await;
+    let phone_second = refresh(&store, &phone).await.expect("first rotation");
+    let phone_third = refresh(&store, &phone_second)
+        .await
+        .expect("second rotation");
+    // What 20261013180000_credential_session_id.sql did to existing rows.
+    sqlx_core::query::query(
+        "UPDATE oauth_refresh_tokens SET session_id = id WHERE oauth_identity_id = $1",
+    )
+    .bind(identity.id)
+    .execute(&pool)
+    .await
+    .expect("backfill");
+    let phone_live = refresh(&store, &phone_third)
+        .await
+        .expect("rotation after the migration");
+
+    assert_eq!(
+        refresh(&store, &phone).await,
+        Err(RedeemRefreshTokenError::Reused)
+    );
+    assert_eq!(
+        refresh(&store, &phone_live).await,
+        Err(RedeemRefreshTokenError::Revoked),
+        "the replay ends the chain across the backfill"
+    );
+    refresh(&store, &laptop)
+        .await
+        .expect("the other device stays signed in");
+
+    cleanup_identity(&pool, identity.id).await;
+}
+
+/// The sign-out loop of issue 1784. Both devices' sessions are ended, then one
+/// signs in again. The other still holds its dead token and presents it; that
+/// must not end the new session.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_signed_out_device_cannot_end_a_later_sign_in() {
+    let store = migrated_store().await;
+    let pool = store.pool().clone();
+    let identity = store
+        .bind_identity("google", &format!("loop-{}", Uuid::new_v4()), None)
+        .await
+        .expect("bind identity");
+
+    sign_in(&store, identity.id, "shared-client").await;
+    let laptop = sign_in(&store, identity.id, "shared-client").await;
+    store
+        .revoke_refresh_tokens_for_identity(identity.id)
+        .await
+        .expect("end both sessions");
+    let phone = sign_in(&store, identity.id, "shared-client").await;
+
+    for _ in 0..2 {
+        assert_eq!(
+            refresh(&store, &laptop).await,
+            Err(RedeemRefreshTokenError::Revoked)
+        );
+    }
+    refresh(&store, &phone)
+        .await
+        .expect("the new sign-in survives the other device's dead token");
+
     cleanup_identity(&pool, identity.id).await;
 }
