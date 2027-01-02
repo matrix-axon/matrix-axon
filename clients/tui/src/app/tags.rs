@@ -11,6 +11,7 @@ use crate::api::{
 };
 use crate::config::TuiConfig;
 
+use super::image_packs::is_pack_room;
 use super::{App, RoomKey, RoomTargetResolution, Status};
 
 /// How far the local-pin → `m.favourite` migration has got this session.
@@ -56,7 +57,7 @@ impl App {
     /// Writes `m.favourite` off the event loop; the list updates immediately
     /// and reverts if the PUT fails.
     pub(crate) fn pin_room(&mut self, target: Option<&str>) {
-        let Some(index) = self.resolve_pin_room_index(target) else {
+        let Some(index) = self.resolve_pin_room_index(target, Self::resolve_room_target) else {
             return;
         };
         if self.tag_write_busy {
@@ -87,7 +88,7 @@ impl App {
     /// Unpin the target room. No-op (with a status message) if it is not a
     /// favourite and not a not-yet-migrated local pin.
     pub(crate) fn unpin_room(&mut self, target: Option<&str>) {
-        let Some(index) = self.resolve_pin_room_index(target) else {
+        let Some(index) = self.resolve_pin_room_index(target, Self::resolve_unpin_target) else {
             return;
         };
         if self.tag_write_busy {
@@ -127,12 +128,48 @@ impl App {
         );
     }
 
+    /// What `/unpin <target>` names: a listed room, or else a pinned pack room.
+    /// That may have been pinned before Axon hid such rooms, or in another
+    /// client, and it has no row to unpin it from. Its whole name goes before
+    /// the start of a listed room's.
+    fn resolve_unpin_target(&self, target: &str) -> RoomTargetResolution {
+        let target = target.trim();
+        // A number is a row in the list.
+        if target.parse::<usize>().is_ok() {
+            return self.resolve_room_target(target);
+        }
+        let account = self.active_account_filter();
+        let listed = self.eligible_room_indices(account);
+        let hidden: Vec<usize> = self
+            .rooms
+            .rooms
+            .iter()
+            .enumerate()
+            .filter(|(_, room)| {
+                is_pack_room(room)
+                    && account.is_none_or(|account| account == room.account_id)
+                    && self.is_room_pinned(room)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.resolve_whole_room_name(target, &listed)
+            .or_else(|| self.resolve_whole_room_name(target, &hidden))
+            .unwrap_or_else(|| match self.resolve_room_name(target, &listed) {
+                RoomTargetResolution::Missing => self.resolve_room_name(target, &hidden),
+                found => found,
+            })
+    }
+
     /// Resolve the room a `/pin`/`/unpin` request targets: the explicit argument
     /// if given, otherwise the currently selected room. Sets a status message and
     /// returns `None` when resolution fails.
-    fn resolve_pin_room_index(&mut self, target: Option<&str>) -> Option<usize> {
+    fn resolve_pin_room_index(
+        &mut self,
+        target: Option<&str>,
+        resolve: fn(&Self, &str) -> RoomTargetResolution,
+    ) -> Option<usize> {
         match target {
-            Some(target) => match self.resolve_room_target(target) {
+            Some(target) => match resolve(self, target) {
                 RoomTargetResolution::Match(index) => Some(index),
                 RoomTargetResolution::Ambiguous(options) => {
                     self.status =

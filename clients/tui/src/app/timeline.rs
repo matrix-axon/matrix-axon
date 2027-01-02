@@ -198,6 +198,7 @@ impl App {
                 // Repair missed detail frames for the currently visible popup.
                 self.note_room_info_reconnect(Instant::now());
                 self.note_space_children_reconnect(Instant::now());
+                self.note_image_packs_reconnect();
                 LiveFrameAction::None
             }
             LiveFrame::Reconnecting { reason, delay } => {
@@ -252,6 +253,7 @@ impl App {
                 account_id,
                 payload,
             } => {
+                self.note_image_pack_account_data(account_id, &payload.event_type);
                 self.apply_account_data_changed(account_id, payload);
                 LiveFrameAction::None
             }
@@ -317,6 +319,7 @@ impl App {
                 let now = Instant::now();
                 self.note_room_details_changed(&key, &payload.sources, now);
                 self.note_space_children_details_changed(&key, &payload.sources, now);
+                self.note_image_pack_sources(account_id, &payload.sources);
                 LiveFrameAction::None
             }
             LiveFrame::UnreadCounts {

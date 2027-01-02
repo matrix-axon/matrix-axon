@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::api::{EventDto, RoomDto, ThreadSummaryDto};
 
+use super::image_packs::is_pack_room;
 use super::{
     App, Mode, RelationContext, ReplyPreview, RoomKey, Status, ThreadBadge, UnreadThreadEntry,
     UnreadThreadSelection, TIMELINE_LIMIT,
@@ -548,6 +549,7 @@ impl App {
                 .rooms
                 .iter()
                 .find(|room| RoomKey::from(*room) == *room_key)
+                .filter(|room| !is_pack_room(room))
             else {
                 continue;
             };

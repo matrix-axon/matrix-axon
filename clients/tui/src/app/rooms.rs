@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::api::{ApiError, AxonClient, EventDto, MemberDto, RoomDto, TimelinePage};
 
+use super::image_packs::is_pack_room;
 use super::{
     display_body_with_sender, format_time, match_status, next_match_index, relative_room_index,
     AccountSelection, App, LiveFrameAction, Mode, RoomKey, RoomSort, RoomTargetResolution, Status,
@@ -170,7 +171,14 @@ impl App {
             .or_else(|| {
                 self.rooms
                     .selected
-                    .filter(|index| *index < self.rooms.rooms.len())
+                    // Another room took the place of the selected one, and a
+                    // pack room is never opened unasked.
+                    .filter(|index| {
+                        self.rooms
+                            .rooms
+                            .get(*index)
+                            .is_some_and(|room| !is_pack_room(room))
+                    })
             });
         self.seed_own_senders_from_rooms();
         // A join watch owns the status line until it opens the room or gives
@@ -240,7 +248,7 @@ impl App {
         if let Some(notice) = notice {
             if self.prompt_owns_entry_line() {
                 // The status line tells the user what to answer or type.
-                self.held_room_notice = Some(notice);
+                self.held_notices.push_back(notice.to_owned());
             } else {
                 self.show_notice(notice.to_owned(), std::time::Instant::now());
             }

@@ -977,8 +977,34 @@ impl App {
                 .map(RoomTargetResolution::Match)
                 .unwrap_or(RoomTargetResolution::Missing);
         }
+        self.resolve_room_name(target, &self.eligible_room_indices(account_filter))
+    }
+
+    /// The one room among `candidates` that `target` names: by title, id or
+    /// alias, or else by the start of one.
+    pub(super) fn resolve_room_name(
+        &self,
+        target: &str,
+        candidates: &[usize],
+    ) -> RoomTargetResolution {
+        if let Some(resolution) = self.resolve_whole_room_name(target, candidates) {
+            return resolution;
+        }
+        let prefix_matches =
+            self.matching_room_indices(candidates, |room| room_matches_completion(room, target));
+        self.classify_room_matches(target, prefix_matches)
+            .unwrap_or(RoomTargetResolution::Missing)
+    }
+
+    /// [`Self::resolve_room_name`] without the start of a name. An alias or id
+    /// may still leave out its server.
+    pub(super) fn resolve_whole_room_name(
+        &self,
+        target: &str,
+        candidates: &[usize],
+    ) -> Option<RoomTargetResolution> {
         let target_lower = target.to_lowercase();
-        let exact = self.matching_room_indices_for_account(account_filter, |room| {
+        let exact = self.matching_room_indices(candidates, |room| {
             room.title().to_lowercase() == target_lower
                 || room.room_id == target
                 || room.canonical_alias.as_deref() == Some(target)
@@ -986,20 +1012,20 @@ impl App {
                     == Some(target_lower.as_str())
         });
         if let Some(resolution) = self.classify_room_matches(target, exact) {
-            return resolution;
+            return Some(resolution);
         }
 
         if let Some(alias) = room_alias_with_hash(target) {
-            let matches = self.matching_room_indices_for_account(account_filter, |room| {
+            let matches = self.matching_room_indices(candidates, |room| {
                 room.canonical_alias.as_deref() == Some(alias.as_str())
             });
             if let Some(resolution) = self.classify_room_matches(target, matches) {
-                return resolution;
+                return Some(resolution);
             }
         }
 
         if let Some(target_local) = incomplete_matrix_room_name(target) {
-            let local_matches = self.matching_room_indices_for_account(account_filter, |room| {
+            let local_matches = self.matching_room_indices(candidates, |room| {
                 room.canonical_alias
                     .as_deref()
                     .and_then(matrix_room_local_name)
@@ -1008,30 +1034,22 @@ impl App {
                         .is_some_and(|local| local.eq_ignore_ascii_case(target_local))
             });
             if let Some(resolution) = self.classify_room_matches(target, local_matches) {
-                return resolution;
+                return Some(resolution);
             }
         }
-
-        let prefix_matches = self.matching_room_indices_for_account(account_filter, |room| {
-            room_matches_completion(room, target)
-        });
-        self.classify_room_matches(target, prefix_matches)
-            .unwrap_or(RoomTargetResolution::Missing)
+        None
     }
 
-    fn matching_room_indices_for_account(
+    fn matching_room_indices(
         &self,
-        account_filter: Option<uuid::Uuid>,
+        candidates: &[usize],
         predicate: impl Fn(&RoomDto) -> bool,
     ) -> Vec<usize> {
-        self.visible_room_indices_for_account(account_filter)
-            .into_iter()
+        candidates
+            .iter()
+            .copied()
             .filter(|index| self.rooms.rooms.get(*index).is_some_and(&predicate))
             .collect()
-    }
-
-    fn visible_room_indices_for_account(&self, account_filter: Option<uuid::Uuid>) -> Vec<usize> {
-        self.eligible_room_indices(account_filter)
     }
 
     fn classify_room_matches(

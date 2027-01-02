@@ -26,6 +26,7 @@ mod completion;
 mod drafts;
 mod ephemeral;
 pub(crate) mod frame;
+pub(crate) mod image_packs;
 mod invites;
 mod keywords;
 pub(crate) use drafts::{load_or_create_device_id, DraftOutcome};
@@ -675,6 +676,8 @@ pub(crate) enum PopupKind {
     Poll,
     /// `/poll`: the form for a new poll.
     PollForm,
+    /// `/packs`: the account's image packs and their switches.
+    ImagePacks,
 }
 
 /// Shown when the device list has no device besides this session.
@@ -1244,6 +1247,8 @@ pub(crate) struct App {
     pub(crate) room_info: room_info::RoomInfoCache,
     /// The `/space` popup's reads (ADR 0135).
     pub(crate) space_children: space_children::SpaceChildrenCache,
+    /// The `/packs` popup and the switches being saved (ADR 0156).
+    pub(crate) image_packs: image_packs::ImagePacks,
     /// Polls being read, voted in or written (ADR 0155).
     pub(crate) polls: polls::Polls,
     account_refresh: bootstrap::AccountRefresh,
@@ -1254,9 +1259,10 @@ pub(crate) struct App {
     ended_sessions_after_command: bool,
     /// When the command's result has been shown for long enough.
     announce_ended_sessions_at: Option<Instant>,
-    /// What a room that is gone from the list took with it, until the prompt
-    /// that owns the status line has ended.
-    held_room_notice: Option<&'static str>,
+    /// What a room that is gone from the list took with it, and `/packs`
+    /// switches that failed after the popup closed, until no command owns the
+    /// status line. Shown one after another, oldest first.
+    held_notices: VecDeque<String>,
     /// Until when the status line keeps a notice that a room is gone from the
     /// list, or that a timeline could not be loaded.
     notice_until: Option<Instant>,
@@ -1576,12 +1582,13 @@ impl App {
             redaction_epochs: HashMap::new(),
             room_info: room_info::RoomInfoCache::default(),
             space_children: space_children::SpaceChildrenCache::default(),
+            image_packs: image_packs::ImagePacks::default(),
             polls: polls::Polls::default(),
             account_refresh: bootstrap::AccountRefresh::default(),
             unannounced_ended_sessions: HashSet::new(),
             ended_sessions_after_command: false,
             announce_ended_sessions_at: None,
-            held_room_notice: None,
+            held_notices: VecDeque::new(),
             notice_until: None,
             unopened_room: None,
             unattended_room: None,
@@ -1949,10 +1956,10 @@ impl App {
 
     /// Announce ended sessions once nothing is about to write over it: startup
     /// and room reads report on the status line when they finish. A command or
-    /// a pending join owns the line, and its result stays for a moment. A held
-    /// notice about a lost room goes first. Called from the main-loop tick.
+    /// a pending join owns the line, and its result stays for a moment. Held
+    /// notices go first. Called from the main-loop tick.
     pub(crate) fn poll_ended_sessions(&mut self, now: Instant) {
-        if self.unannounced_ended_sessions.is_empty() && self.held_room_notice.is_none() {
+        if self.unannounced_ended_sessions.is_empty() && self.held_notices.is_empty() {
             self.ended_sessions_after_command = false;
             self.announce_ended_sessions_at = None;
             return;
@@ -1977,10 +1984,10 @@ impl App {
                 return;
             }
         }
-        if let Some(notice) = self.held_room_notice.take() {
+        if let Some(notice) = self.held_notices.pop_front() {
             self.ended_sessions_after_command = false;
             self.announce_ended_sessions_at = None;
-            self.show_notice(notice.to_owned(), now);
+            self.show_notice(notice, now);
             return;
         }
         self.announce_ended_sessions();
@@ -2431,6 +2438,7 @@ impl App {
             Command::Vote => self.open_poll_popup(),
             Command::UnreadThreads => self.open_unread_threads_picker(),
             Command::Invites => self.open_invites(),
+            Command::ImagePacks => self.open_image_packs(),
             Command::Leave => self.start_leave_room(),
             Command::Forget(target) => self.start_forget_room(target.as_deref()),
             Command::Invite(user_id) => self.start_invite_user(&user_id),

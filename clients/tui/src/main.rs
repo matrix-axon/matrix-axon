@@ -94,7 +94,10 @@ async fn main() -> anyhow::Result<()> {
     )
     .await;
     terminal.leave()?;
-    result
+    if let Some(unsaved) = result? {
+        eprintln!("{unsaved}");
+    }
+    Ok(())
 }
 
 fn terminal_image_picker() -> Picker {
@@ -448,13 +451,14 @@ fn screen_from_env(sty_set: bool, term: Option<&str>, inside_tmux: bool) -> bool
     !inside_tmux && (sty_set || term.is_some_and(|value| value.starts_with("screen")))
 }
 
+/// Returns what to tell the user once the terminal is the shell's again.
 async fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     client: AxonClient,
     account_filter: Option<Uuid>,
     config: TuiConfig,
     picker: Picker,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     let (live_tx, mut live_rx) = mpsc::unbounded_channel();
     tokio::spawn(websocket_task(client.clone(), live_tx));
 
@@ -719,7 +723,7 @@ async fn run_app(
         }
     }
 
-    Ok(())
+    Ok(app.unsaved_image_packs_report())
 }
 
 /// Launch the user's preferred editor on `path`, blocking until it exits.
